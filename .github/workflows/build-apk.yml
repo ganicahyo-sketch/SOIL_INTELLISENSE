@@ -1,4 +1,4 @@
-name: Build Soil-IntelliSense Android v1.4.4 (Full Native USB)
+name: Build Soil-IntelliSense Android v1.4.7 (Full Native USB)
 
 on:
   push:
@@ -105,6 +105,7 @@ jobs:
           python3 tools/test_agronomy.py
           kotlinc -version
           bash tools/test_soil_meter_protocol.sh
+          bash tools/test_sensor_calibration_math.sh
 
       - name: Verify toolchain
         shell: bash
@@ -131,8 +132,8 @@ jobs:
           grep -q "package: name='id.ac.uns.soilintellisense'" dist-badging.txt
           grep -Fq "application-label:'Soil-IntelliSense'" dist-badging.txt
           mkdir -p dist
-          cp "$APK" "dist/Soil-IntelliSense Android v1.4.4.apk"
-          sha256sum "dist/Soil-IntelliSense Android v1.4.4.apk" > dist/SHA256SUMS.txt
+          cp "$APK" "dist/Soil-IntelliSense Android v1.4.7.apk"
+          sha256sum "dist/Soil-IntelliSense Android v1.4.7.apk" > dist/SHA256SUMS.txt
           printf 'Gradle: %s\nAGP: 8.7.2\nKotlin: 2.1.21\nJDK: 17\nCompile SDK: %s\n' \
             "$GRADLE_VERSION" "$ANDROID_COMPILE_SDK" > dist/BUILD-INFO.txt
           ls -lh dist
@@ -140,7 +141,7 @@ jobs:
       - name: Upload native APK
         uses: actions/upload-artifact@v4
         with:
-          name: Soil-IntelliSense-Android-v1.4.4
+          name: Soil-IntelliSense-Android-v1.4.7
           path: dist/*
           if-no-files-found: error
           retention-days: 90
