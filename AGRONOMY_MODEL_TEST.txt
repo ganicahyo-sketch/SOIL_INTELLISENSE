@@ -1,0 +1,4 @@
+Offline agronomy unit/source tests
+Command: python3 tools/test_agronomy.py
+Result: PASS — all 18/18 assertions.
+The assertions cover N-available to estimated total-N conversion, 30% sensor dose reduction cap, NPK substitution limiting nutrient and nonnegative residuals, fertilizer product fractions, piringan dolomite math, ideal population conversion, PWP-FC normalization, non-invention of coffee AWC thresholds, calibration storage/validation metrics, pH and EC ranges, crop/SOP data coverage, oil-palm mineral/peat TM tables and TBM event schedule.

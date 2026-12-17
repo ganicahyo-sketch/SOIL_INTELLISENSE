@@ -1,0 +1,53 @@
+PASS  new branded native application id
+PASS  new branded native namespace
+PASS  compile SDK 35
+PASS  min SDK 23
+PASS  Java 17
+PASS  Android version 1.4.4
+PASS  USB serial dependency pinned
+PASS  USB Host optional
+PASS  native launcher declared
+PASS  PWA Activity removed from runtime
+PASS  no WebView navigation in launcher
+PASS  native SQLite schema
+PASS  N available converted using 6.3 percent
+PASS  pH range validated
+PASS  native navigation drawer
+PASS  native charts
+PASS  PDF export
+PASS  CSV export
+PASS  two-point calibration applied to manual input
+PASS  local DB foreign-key cascades enabled
+PASS  EC calibration separated by unit
+PASS  FileProvider paths configured
+PASS  native screen shows saved sensor parameters
+PASS  brand Soil-IntelliSense in manifest
+PASS  vendor USB IDs included
+PASS  USB attach registration filter
+PASS  vendor poll command present
+PASS  vendor packet parser maps eight values
+PASS  USB readings use two-point calibration
+PASS  SQLite schema v5 installs reference DB while preserving operational records
+PASS  build artifact path present
+PASS  no Internet permission
+PASS  no WebView dependency
+PASS  no PWA or gateway folders
+PASS  native farm/analysis/history/report screens
+PASS  native bottom navigation and drawer
+PASS  reference seed version 2 refreshes bundled tables
+PASS  SQLite crop/SOP reference database
+PASS  all nine crop profiles seeded
+PASS  complete TBM/TM and peat fertilizer tables
+PASS  method-specific P/K and EC ranges
+PASS  N available-to-total model
+PASS  sensor correction ceiling and threshold model
+PASS  NPK nutrient-equivalent simulation
+PASS  palm-circle dolomite equation
+PASS  PWP-FC, buffer pH and regression calibration
+PASS  AWC interpretation requires PWP-FC
+PASS  latest agronomy documentation bundled
+PASS  manual data stores laboratory methods and raw values
+PASS  USB stores raw sensor data and calibration results
+PASS  previous brand identifier absent from source and paths
+
+PRE-FLIGHT PASSED: 51 checks and 6 XML files validated.
