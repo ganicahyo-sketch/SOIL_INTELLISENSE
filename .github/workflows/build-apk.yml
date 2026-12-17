@@ -12,6 +12,7 @@ env:
   ANDROID_COMPILE_SDK: '35'
   ANDROID_BUILD_TOOLS: '35.0.0'
   GRADLE_VERSION: '8.9'
+  KOTLIN_COMPILER_VERSION: '2.1.21'
 
 concurrency:
   group: soil-intellisense-native-android-build-${{ github.ref }}
@@ -21,31 +22,56 @@ jobs:
   build:
     name: Compile and verify native APK
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
-      # Explicitly fetch the branch ref instead of the event SHA.
-      # This avoids "couldn't find remote ref <sha>" during checkout.
-      - name: Checkout source
-        uses: actions/checkout@v4
-        with:
-          ref: refs/heads/main
-          fetch-depth: 1
-
-      - name: Confirm checked-out source
+      # This repository advertises SHA-256 Git object IDs. GitHub Actions
+      # checkout initializes a SHA-1 client repo and fails with
+      # "mismatched algorithms: client sha1; server sha256".
+      # Download the public source archive instead; no Git object negotiation.
+      - name: Download source archive from main
         shell: bash
         run: |
           set -euo pipefail
-          echo "Workflow ref: ${GITHUB_REF}"
-          echo "Workflow SHA: ${GITHUB_SHA}"
-          echo "Checked out SHA: $(git rev-parse HEAD)"
-          test "$(git branch --show-current)" = "main"
-          test -n "$(git rev-parse HEAD)"
+          ARCHIVE="$RUNNER_TEMP/soil-intellisense-main.zip"
+          EXTRACT="$RUNNER_TEMP/soil-intellisense-source"
+          mkdir -p "$EXTRACT"
+          curl --fail --location --silent --show-error \
+            --retry 4 --retry-all-errors --retry-delay 3 \
+            "https://codeload.github.com/${GITHUB_REPOSITORY}/zip/refs/heads/main" \
+            --output "$ARCHIVE"
+          test -s "$ARCHIVE"
+          unzip -q "$ARCHIVE" -d "$EXTRACT"
+          mapfile -t ROOTS < <(find "$EXTRACT" -mindepth 1 -maxdepth 1 -type d)
+          test "${#ROOTS[@]}" -eq 1
+          SOURCE_ROOT="${ROOTS[0]}"
+          test -f "$SOURCE_ROOT/settings.gradle.kts"
+          test -f "$SOURCE_ROOT/app/build.gradle.kts"
+          cp -a "$SOURCE_ROOT"/. "$GITHUB_WORKSPACE"/
+          echo "Downloaded source from ${GITHUB_REPOSITORY}:main"
+          echo "Build source directory: $SOURCE_ROOT"
+          test -f "$GITHUB_WORKSPACE/.github/workflows/build-apk.yml"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+
+      # The standalone protocol test script calls kotlinc directly.
+      - name: Install Kotlin CLI compiler for USB protocol tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          KOTLIN_HOME="$RUNNER_TEMP/kotlin-compiler"
+          KOTLIN_ZIP="$RUNNER_TEMP/kotlin-compiler.zip"
+          curl --fail --location --silent --show-error \
+            --retry 4 --retry-all-errors --retry-delay 3 \
+            "https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_COMPILER_VERSION}/kotlin-compiler-${KOTLIN_COMPILER_VERSION}.zip" \
+            --output "$KOTLIN_ZIP"
+          mkdir -p "$KOTLIN_HOME"
+          unzip -q "$KOTLIN_ZIP" -d "$KOTLIN_HOME"
+          test -x "$KOTLIN_HOME/kotlinc/bin/kotlinc"
+          echo "$KOTLIN_HOME/kotlinc/bin" >> "$GITHUB_PATH"
 
       # Install SDK platform/build-tools separately: semicolon-containing IDs
       # are not passed through the setup action's multiline package parser.
@@ -72,13 +98,16 @@ jobs:
           gradle-version: '8.9'
 
       - name: Run native source preflight and agronomy model tests
+        shell: bash
         run: |
           set -euo pipefail
           python3 tools/preflight.py
           python3 tools/test_agronomy.py
+          kotlinc -version
           bash tools/test_soil_meter_protocol.sh
 
       - name: Verify toolchain
+        shell: bash
         run: |
           set -euo pipefail
           java -version
