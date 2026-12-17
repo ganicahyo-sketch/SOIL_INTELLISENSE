@@ -1,4 +1,4 @@
-# Soil-IntelliSense Android v1.4.4 — Full Native + Agronomy Complete
+# Soil-IntelliSense Android v1.4.7 — Native UX + USB Live Measurement Repair
 
 ## Native app scope
 The Android project is native Kotlin/Android Views only. Home/dashboard, farms, measurement, calibration, analysis, fertilizer details, graphs/comparison, history, reports, sensor diagnostics, settings, navigation drawer and bottom navigation are implemented in the Android application. The package has no PWA, WebView, browser runtime, service worker, HTML/CSS/JavaScript frontend, local gateway web server, or ESP32 firmware.
@@ -27,14 +27,15 @@ SQLite schema is version 5 and reference seed is version 2. Upgrade creates/refr
 CH340/CH341 USB Host IDs, permission, registration, poll request, vendor response parsing, eight fields, raw frame diagnostics and per-parameter calibration are included. The serial default is 9600, 8-N-1 pending confirmation on physical equipment. Decoder tests cover request bytes, fields/scales, invalid pH, fragmented and consecutive frames.
 
 ## Validation performed in this environment
-- Native preflight: 51 static checks and 6 XML files pass.
+- Native preflight: 67 static checks and 6 XML files pass.
 - Agronomy model test: 18 numeric/source assertions pass.
 - USB protocol test: request and response decoder tests pass.
+- Calibration pipeline test: 10 numerical assertions pass (linear, pH buffer, PWP–FC, EC in µS/cm and dS/m, Fertility, disabled/out-of-range behavior, invalid corrected pH, and missing calibration).
 - `SoilScience.kt` and `CropReferenceSeed.kt` compile with local Android API stubs; this is not a complete Android Gradle build.
 - Python test/preflight scripts compile.
 
 ## Explicit remaining validation
-No Android SDK/Gradle build was run in this environment, so no installable APK is claimed. A real USB meter/OTG hardware test is still required to confirm serial framing, baud/parity/stop bits, and decoded values against the vendor app on the same sensor. SOPs marked provisional or proxy must be locally reviewed against soil/leaf analysis, the applicable local cultivation SOP and production targets before field use.
+No Android SDK/Gradle build was run in this environment, so no installable APK is claimed. The Kotlin Android app source has not been fully compiled after the v1.4.7 UI changes. A real USB meter/OTG hardware test is still required to confirm serial framing, baud/parity/stop bits, and decoded values against the vendor app on the same sensor. SOPs marked provisional or proxy must be locally reviewed against soil/leaf analysis, the applicable local cultivation SOP and production targets before field use.
 
 
 ## GitHub Actions compile fixes (after run 50113613609)
@@ -42,4 +43,22 @@ No Android SDK/Gradle build was run in this environment, so no installable APK i
 - Warnings list used `it` inside a `let { w -> ... }` scope; changed to the named `w` receiver and explicit `warning` item.
 - Farm crop spinner attempted to call `n(age)` outside the local function's scope; now parses the age EditText locally with comma-decimal support.
 - SQLite reference accessors returning internal reference data classes are now `internal`, resolving Kotlin visibility diagnostics without widening model visibility.
-- These are compile-scope/visibility fixes only; agronomy equations, database schema, USB protocol, and UI layout are unchanged.
+- These are compile-scope/visibility fixes carried forward from v1.4.4. v1.4.7 adds an explicit calibration transform shared by the USB path and SoilScience manual-entry helper. The transform only corrects values inside the saved calibration domain and only if the output is physically valid. The database schema and vendor USB protocol bytes remain unchanged.
+
+
+## Pantau and drawer changes v1.4.7
+
+- Home dashboard reads the current USB sample if the last valid frame arrived within 5 seconds.
+- When USB is connected but frames stop, the dashboard blanks sensor values and clearly says it is waiting rather than reusing stored records.
+- When USB is disconnected, the last persisted measurement appears with its saved timestamp.
+- Temperature, soil moisture and the separate fertility-meter index are visible on Pantau.
+- Drawer contains an explicit Pengukuran destination and scrolls on shorter phone screens.
+- Bottom navigation is enabled on Pantau, Lahan, Ukur, Riwayat and Grafik/Perbandingan.
+
+## Calibration and history audit v1.4.7
+
+- Each live USB frame is decoded, calibrated parameter-by-parameter, then sent to Ukur, Pantau, sensor diagnostics and SQLite. Pantau recalculates from the current raw sample using the current saved calibration each refresh; it does not read the last database row while USB is actively receiving.
+- SQLite stores the corrected result in parameter columns and preserves original sensor values in `raw_sensor_json`. `calibration_applied` records only parameters that were actually corrected for that reading.
+- Configured-but-disabled or out-of-domain calibration does not silently extrapolate; raw value remains visible and the status explains the skip reason.
+- USB EC is natively µS/cm. When calibration exists only in dS/m, the app converts µS/cm to dS/m before correction and converts the corrected value back to µS/cm for storage/display. An enabled µS/cm calibration takes priority when both units are configured.
+- History and saved-measurement detail show soil temperature, soil moisture and the separate Fertility meter index. Existing database columns support these fields; schema migration is not required.

@@ -3,7 +3,7 @@ PASS  new branded native namespace
 PASS  compile SDK 35
 PASS  min SDK 23
 PASS  Java 17
-PASS  Android version 1.4.4
+PASS  Android version 1.4.7
 PASS  USB serial dependency pinned
 PASS  USB Host optional
 PASS  native launcher declared
@@ -16,17 +16,32 @@ PASS  native navigation drawer
 PASS  native charts
 PASS  PDF export
 PASS  CSV export
-PASS  two-point calibration applied to manual input
+PASS  manual input records only genuinely applied calibration
 PASS  local DB foreign-key cascades enabled
 PASS  EC calibration separated by unit
 PASS  FileProvider paths configured
 PASS  native screen shows saved sensor parameters
+PASS  measure screen exposes all eight USB parameters
+PASS  USB frames update the measure page live
+PASS  USB frames update Pantau live in place
+PASS  Pantau shows soil temperature, moisture and fertility meter
+PASS  Pantau hides stale SQLite values while USB is connected
+PASS  drawer includes Pengukuran screen
+PASS  Pantau live freshness timer is scheduled and stopped on destroy
+PASS  USB measurement has automatic persistence plus immediate save
+PASS  calibration dialog shows only the selected model fields
 PASS  brand Soil-IntelliSense in manifest
 PASS  vendor USB IDs included
 PASS  USB attach registration filter
 PASS  vendor poll command present
 PASS  vendor packet parser maps eight values
-PASS  USB readings use two-point calibration
+PASS  USB readings use shared calibration math
+PASS  USB EC calibration handles both supported units
+PASS  USB persists exact parameters that were actually corrected
+PASS  Pantau exposes per-parameter calibration status
+PASS  history shows temperature moisture and fertility
+PASS  saved measurement detail shows all sensor-only fields
+PASS  USB calibration test is wired into build workflow
 PASS  SQLite schema v5 installs reference DB while preserving operational records
 PASS  build artifact path present
 PASS  no Internet permission
@@ -34,6 +49,7 @@ PASS  no WebView dependency
 PASS  no PWA or gateway folders
 PASS  native farm/analysis/history/report screens
 PASS  native bottom navigation and drawer
+PASS  bottom navigation includes compare screen
 PASS  reference seed version 2 refreshes bundled tables
 PASS  SQLite crop/SOP reference database
 PASS  all nine crop profiles seeded
@@ -47,7 +63,7 @@ PASS  PWP-FC, buffer pH and regression calibration
 PASS  AWC interpretation requires PWP-FC
 PASS  latest agronomy documentation bundled
 PASS  manual data stores laboratory methods and raw values
-PASS  USB stores raw sensor data and calibration results
+PASS  USB stores raw sensor data and exact calibration results
 PASS  previous brand identifier absent from source and paths
 
-PRE-FLIGHT PASSED: 51 checks and 6 XML files validated.
+PRE-FLIGHT PASSED: 67 checks and 6 XML files validated.

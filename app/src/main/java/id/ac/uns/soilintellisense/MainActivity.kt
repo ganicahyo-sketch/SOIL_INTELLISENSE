@@ -60,6 +60,27 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var lastSensorSample: SoilMeter8In1Protocol.Sample? = null
     @Volatile private var lastSensorStoredElapsed = 0L
     private var sensorLiveLabel: TextView? = null
+    private var measureUsbStatusLabel: TextView? = null
+    private var measureUsbHintLabel: TextView? = null
+    private val measureUsbValueLabels = linkedMapOf<String, TextView>()
+    private val homeSummaryValueLabels = linkedMapOf<String, TextView>()
+    private val homeSummaryStatusLabels = linkedMapOf<String, TextView>()
+    private val homeSensorValueLabels = linkedMapOf<String, TextView>()
+    private var homeDataSourceLabel: TextView? = null
+    private var homeCalibrationLabel: TextView? = null
+    private var homeEcValueLabel: TextView? = null
+    private var homeEcStatusLabel: TextView? = null
+    private var homeRecommendationLabel: TextView? = null
+    private val homeRefreshTick = object : Runnable {
+        override fun run() {
+            if (destroyed) return
+            if (screen == Screen.HOME) {
+                refreshHomeDashboard()
+                mainHandler.postDelayed(this, 1_000L)
+            }
+        }
+    }
+    @Volatile private var lastSensorReceivedAtElapsed = 0L
     private var destroyed = false
 
     companion object {
@@ -184,7 +205,7 @@ class MainActivity : AppCompatActivity() {
         splash.addView(label("Soil Intelligence", 17f, 0xFFE5F5E9.toInt(), false).apply { gravity = Gravity.CENTER })
         val gap = View(this); splash.addView(gap, LinearLayout.LayoutParams(1, dp(170)))
         splash.addView(label("Tanah Sehat,\nPanen Meningkat", 20f, 0xFFFFFFFF.toInt(), true).apply { gravity = Gravity.CENTER })
-        splash.addView(label("v1.4.4 · Native Android", 12f, 0xFFDCECE2.toInt(), false).apply {
+        splash.addView(label("v1.4.7 · Native Android", 12f, 0xFFDCECE2.toInt(), false).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(42), 0, 0)
         })
@@ -213,12 +234,12 @@ class MainActivity : AppCompatActivity() {
         buildScreenBody(body)
         scroll.addView(body)
         page.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        if (screen !in listOf(Screen.DETAIL, Screen.ABOUT, Screen.HELP, Screen.REPORT, Screen.SETTINGS, Screen.COMPARE, Screen.SENSOR, Screen.ANALYSIS)) {
-            page.addView(buildBottomNav())
-        } else if (screen == Screen.HISTORY || screen == Screen.SENSOR || screen == Screen.COMPARE) {
+        if (screen in listOf(Screen.HOME, Screen.FARMS, Screen.MEASURE, Screen.HISTORY, Screen.COMPARE)) {
             page.addView(buildBottomNav())
         }
         rootFrame.addView(page, FrameLayout.LayoutParams(-1, -1))
+        mainHandler.removeCallbacks(homeRefreshTick)
+        if (screen == Screen.HOME) mainHandler.postDelayed(homeRefreshTick, 1_000L)
     }
 
     private fun buildToolbar(): View {
@@ -307,9 +328,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderHome(body: LinearLayout) {
+        homeSummaryValueLabels.clear()
+        homeSummaryStatusLabels.clear()
+        homeSensorValueLabels.clear()
+        homeDataSourceLabel = null
+        homeCalibrationLabel = null
+        homeEcValueLabel = null
+        homeEcStatusLabel = null
+        homeRecommendationLabel = null
+
         val farm = db.activeFarm()
-        val reading = farm?.let { db.latestReading(it.id) }
-        val history = farm?.let { db.readings(it.id) } ?: emptyList()
         val hero = FrameLayout(this).apply {
             background = rounded(intArrayOf(0xFF0D7549.toInt(), 0xFF1C9A60.toInt()), 18)
             clipToOutline = true
@@ -321,8 +349,10 @@ class MainActivity : AppCompatActivity() {
             alpha = 0.72f
         }
         hero.addView(image, FrameLayout.LayoutParams(-1, -1))
-        val tint = View(this).apply { background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(0xF20A683E.toInt(), 0x55307350.toInt(), 0x22307350.toInt())) }
-        hero.addView(tint, FrameLayout.LayoutParams(-1, -1))
+        hero.addView(View(this).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(0xF20A683E.toInt(), 0x55307350.toInt(), 0x22307350.toInt()))
+        }, FrameLayout.LayoutParams(-1, -1))
         val heroText = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
@@ -336,31 +366,42 @@ class MainActivity : AppCompatActivity() {
         hero.setOnClickListener { navigate(Screen.FARMS) }
         body.addView(hero)
 
-        addSection(body, "Ringkasan Kondisi Tanah", "Lihat hasil pengukuran terakhir")
+        addSection(body, "Ringkasan Kondisi Tanah", "Nilai sensor langsung saat USB aktif; data tersimpan saat sensor tidak aktif")
+        homeDataSourceLabel = label("Memeriksa sumber data…", 11f, MUTED, true).apply {
+            setPadding(dp(4), dp(3), dp(4), dp(8))
+        }
+        body.addView(homeDataSourceLabel)
+        homeCalibrationLabel = label("Status kalibrasi akan ditampilkan bersama data sensor.", 10f, MUTED, false).apply {
+            setPadding(dp(4), 0, dp(4), dp(7))
+        }
+        body.addView(homeCalibrationLabel)
+
         val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val tiles = listOf(
-            Triple("🌱", "N", reading?.nitrogen?.let { "${SoilScience.fmt(it, 1)} mg/kg" } ?: "Belum diukur"),
-            Triple("🟠", "P", reading?.phosphorus?.let { "${SoilScience.fmt(it, 1)} mg/kg" } ?: "Belum diukur"),
-            Triple("🔵", "K", reading?.potassium?.let { "${SoilScience.fmt(it, 1)} mg/kg" } ?: "Belum diukur"),
-            Triple("🧪", "pH", reading?.ph?.let { SoilScience.fmt(it, 2) } ?: "Belum diukur")
+        val tileMeta = listOf(
+            Triple("🌱", "N", 0xFFE7F6E9.toInt()),
+            Triple("🟠", "P", 0xFFFFF1DC.toInt()),
+            Triple("🔵", "K", 0xFFE6F0FF.toInt()),
+            Triple("🧪", "pH", 0xFFF0E9FF.toInt())
         )
-        tiles.chunked(2).forEach { chunk ->
+        tileMeta.chunked(2).forEach { chunk ->
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            chunk.forEach { (icon, key, value) ->
-                val status = when (key) {
-                    "N" -> SoilScience.nitrogenClass(reading?.nitrogen, db).label
-                    "P" -> SoilScience.phosphorusClass(reading?.phosphorus, reading?.pMethod ?: "sensor", db).label
-                    "K" -> SoilScience.potassiumClass(reading?.potassium, reading?.kMethod ?: "sensor", db).label
-                    else -> SoilScience.phClass(reading?.ph).label
-                }
+            chunk.forEach { (icon, key, color) ->
                 val tile = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL; setPadding(dp(13), dp(10), dp(10), dp(10))
-                    background = rounded(intArrayOf(when (key) { "N" -> 0xFFE7F6E9.toInt(); "P" -> 0xFFFFF1DC.toInt(); "K" -> 0xFFE6F0FF.toInt(); else -> 0xFFF0E9FF.toInt() }, 0xFFFFFFFF.toInt()), 16)
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(13), dp(10), dp(10), dp(10))
+                    background = rounded(intArrayOf(color, 0xFFFFFFFF.toInt()), 16)
                 }
                 val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-                top.addView(label(icon, 21f, GREEN, true)); top.addView(label("  $key", 17f, TEXT, true))
-                tile.addView(top); tile.addView(label(status, 13f, TEXT, true)); tile.addView(label(value, 11f, MUTED, false))
-                val lp = LinearLayout.LayoutParams(0, dp(103), 1f).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) }
+                top.addView(label(icon, 21f, GREEN, true))
+                top.addView(label("  $key", 17f, TEXT, true))
+                val status = label("—", 13f, TEXT, true)
+                val value = label("—", 11f, MUTED, false)
+                homeSummaryStatusLabels[key] = status
+                homeSummaryValueLabels[key] = value
+                tile.addView(top); tile.addView(status); tile.addView(value)
+                val lp = LinearLayout.LayoutParams(0, dp(103), 1f).apply {
+                    setMargins(dp(3), dp(3), dp(3), dp(3))
+                }
                 row.addView(tile, lp)
                 tile.setOnClickListener { navigate(Screen.ANALYSIS) }
             }
@@ -368,28 +409,152 @@ class MainActivity : AppCompatActivity() {
         }
         body.addView(grid)
 
-        val ec = reading?.ec?.let { "${SoilScience.fmt(it, if (reading.ecUnit == "ds") 2 else 0)} ${if (reading.ecUnit == "ds") "dS/m" else "µS/cm"}" } ?: "Belum diukur"
         val ecCard = card()
         ecCard.addView(label("≋  EC · Total Ion Terlarut", 15f, 0xFF1876B7.toInt(), true))
-        ecCard.addView(label(ec, 17f, TEXT, true))
-        ecCard.addView(label(SoilScience.ecClass(reading ?: SoilReading(farmId = farm?.id ?: 0), db).label, 12f, MUTED, false))
+        homeEcValueLabel = label("—", 17f, TEXT, true)
+        homeEcStatusLabel = label("—", 12f, MUTED, false)
+        ecCard.addView(homeEcValueLabel)
+        ecCard.addView(homeEcStatusLabel)
         body.addView(ecCard)
+
+        // Suhu, kelembapan, dan fertility ditampilkan eksplisit pada halaman Pantau.
+        val sensorCard = card()
+        sensorCard.addView(label("Sensor USB 8-in-1", 15f, TEXT, true))
+        val sensorRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        listOf(
+            Triple("Suhu tanah", "Suhu", "°C"),
+            Triple("Kelembapan", "Kelembapan", "%"),
+            Triple("Fertility meter", "Fertility", "indeks")
+        ).forEach { (title, key, unit) ->
+            val metric = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(8), dp(8), dp(5), dp(8))
+                background = rounded(intArrayOf(0xFFF1F8F3.toInt(), 0xFFFFFFFF.toInt()), 12)
+            }
+            metric.addView(label(title, 10f, MUTED, true))
+            val value = label("—", 15f, TEXT, true)
+            homeSensorValueLabels[key] = value
+            metric.addView(value)
+            metric.addView(label(unit, 9f, MUTED, false))
+            sensorRow.addView(metric, LinearLayout.LayoutParams(0, -2, 1f).apply {
+                setMargins(dp(2), dp(4), dp(2), dp(4))
+            })
+        }
+        sensorCard.addView(sensorRow)
+        sensorCard.addView(label("Fertility meter adalah indeks dari alat, bukan klasifikasi kesuburan agronomi Soil-IntelliSense.", 10f, MUTED, false))
+        sensorCard.addView(actionButton("Sensor & Konektivitas") { navigate(Screen.SENSOR) })
+        body.addView(sensorCard)
 
         val recommendation = card()
         recommendation.addView(label("✓  Rekomendasi Utama", 15f, GREEN, true))
-        val lowN = reading?.nitrogen?.let { SoilScience.nitrogenClass(it, db).label in listOf("Sangat rendah", "Rendah") } ?: false
-        val lowP = reading?.phosphorus?.let { SoilScience.phosphorusClass(it, reading?.pMethod ?: "sensor", db).label in listOf("Sangat rendah", "Rendah") } ?: false
-        recommendation.addView(label(when {
-            reading == null -> "Belum ada pengukuran. Masukkan hasil tanah untuk memperoleh rekomendasi pupuk dan dolomit."
-            lowN && lowP -> "Periksa kecukupan N dan P berdasarkan hasil analisis. Lihat rekomendasi setelah memastikan metode dan kalibrasi."
-            else -> "Hasil analisis siap ditinjau. Periksa rekomendasi berdasarkan komoditas dan umur tanaman."
-        }, 12f, TEXT, false))
+        homeRecommendationLabel = label("—", 12f, TEXT, false)
+        recommendation.addView(homeRecommendationLabel)
         recommendation.addView(actionButton("Lihat Analisis & Pupuk") { navigate(Screen.ANALYSIS) })
         body.addView(recommendation)
+
         val actionRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         actionRow.addView(actionButton("＋ Ukur Tanah") { navigate(Screen.MEASURE) }, LinearLayout.LayoutParams(0, -2, 1f))
         actionRow.addView(actionButton("Grafik") { navigate(Screen.COMPARE) }, LinearLayout.LayoutParams(0, -2, 1f))
         body.addView(actionRow)
+        refreshHomeDashboard()
+    }
+
+    /**
+     * USB values take precedence only while a fresh USB frame is arriving.
+     * When USB is connected but silent, do not present a previous SQLite record as live data.
+     */
+    private fun refreshHomeDashboard() {
+        if (screen != Screen.HOME || destroyed) return
+        val farm = db.activeFarm()
+        val saved = farm?.let { db.latestReading(it.id) }
+        val ageMs = if (lastSensorReceivedAtElapsed > 0L)
+            (SystemClock.elapsedRealtime() - lastSensorReceivedAtElapsed).coerceAtLeast(0L) else Long.MAX_VALUE
+        val liveRaw = if (usbConnected && ageMs <= 5_000L) lastSensorSample else null
+        val live = liveRaw?.let { calibratedSample(it) }
+        val liveSource = usbConnected
+        val display = when {
+            live != null -> SoilReading(
+                farmId = farm?.id ?: 0L,
+                nitrogen = live.n.takeIf { it.isFinite() && it >= 0.0 },
+                phosphorus = live.p.takeIf { it.isFinite() && it >= 0.0 },
+                potassium = live.k.takeIf { it.isFinite() && it >= 0.0 },
+                ph = live.ph.takeIf { it.isFinite() && it in 0.0..14.0 },
+                ec = live.ecUs.takeIf { it.isFinite() && it >= 0.0 }, ecUnit = "us",
+                moisture = live.moisture.takeIf { it.isFinite() && it >= 0.0 },
+                temperature = live.temperature.takeIf { it.isFinite() && it >= 0.0 },
+                fertility = live.fertility.takeIf { it.isFinite() && it >= 0.0 },
+                source = "usb-live", pMethod = "sensor", kMethod = "sensor", ecMethod = "sensor"
+            )
+            liveSource -> null // Connected but no fresh frame: hide old database values.
+            else -> saved
+        }
+        val isLive = live != null && display != null
+        homeDataSourceLabel?.apply {
+            text = when {
+                isLive -> "● USB LIVE · data sensor aktual · ${ageMs / 1_000L} detik lalu"
+                usbConnected -> "● USB tersambung · menunggu frame baru; data tersimpan tidak ditampilkan sebagai data live"
+                saved != null -> "Data tersimpan · ${formatDate(saved.measuredAt)}"
+                else -> "Belum ada data pengukuran"
+            }
+            setTextColor(when { isLive -> GREEN; usbConnected -> 0xFFB36A17.toInt(); else -> MUTED })
+        }
+
+        val waitingForUsb = liveSource && live == null
+        homeCalibrationLabel?.apply {
+            text = when {
+                live != null -> live.calibrationNote
+                waitingForUsb -> "Kalibrasi belum dapat diterapkan: menunggu frame USB baru."
+                saved != null && saved.calibrationApplied.isNotBlank() -> "Kalibrasi tersimpan diterapkan pada: ${saved.calibrationApplied}."
+                saved != null -> "Tidak ada koreksi kalibrasi yang tercatat pada pengukuran ini."
+                else -> "Belum ada data kalibrasi/pengukuran."
+            }
+            setTextColor(if (live?.appliedParameters?.isNotEmpty() == true) GREEN else MUTED)
+        }
+        fun displayValue(value: Double?, digits: Int, suffix: String = ""): String = when {
+            value == null -> when { waitingForUsb -> "Menunggu USB"; isLive -> "Tidak valid"; else -> "Belum diukur" }
+            !value.isFinite() -> "Tidak valid"
+            else -> SoilScience.fmt(value, digits) + suffix
+        }
+        val n = display?.nitrogen
+        val p = display?.phosphorus
+        val k = display?.potassium
+        val ph = display?.ph
+        mapOf(
+            "N" to displayValue(n, 1, " mg/kg"),
+            "P" to displayValue(p, 1, " mg/kg"),
+            "K" to displayValue(k, 1, " mg/kg"),
+            "pH" to displayValue(ph, 2)
+        ).forEach { (key, text) -> homeSummaryValueLabels[key]?.text = text }
+        homeSummaryStatusLabels["N"]?.text = if (n != null) SoilScience.nitrogenClass(n, db).label else if (waitingForUsb) "Menunggu" else "—"
+        homeSummaryStatusLabels["P"]?.text = if (p != null) SoilScience.phosphorusClass(p, display?.pMethod ?: "sensor", db).label else if (waitingForUsb) "Menunggu" else "—"
+        homeSummaryStatusLabels["K"]?.text = if (k != null) SoilScience.potassiumClass(k, display?.kMethod ?: "sensor", db).label else if (waitingForUsb) "Menunggu" else "—"
+        homeSummaryStatusLabels["pH"]?.text = when {
+            ph != null -> SoilScience.phClass(ph).label
+            waitingForUsb -> "Menunggu"
+            live != null -> "Tidak valid"
+            else -> "—"
+        }
+
+        val ec = display?.ec
+        homeEcValueLabel?.text = displayValue(ec, if (display?.ecUnit == "ds") 2 else 0,
+            if (display?.ecUnit == "ds") " dS/m" else " µS/cm")
+        homeEcStatusLabel?.text = if (display != null && ec != null) SoilScience.ecClass(display, db).label else if (waitingForUsb) "Menunggu data USB" else "—"
+        homeSensorValueLabels["Suhu"]?.text = displayValue(display?.temperature, 1)
+        homeSensorValueLabels["Kelembapan"]?.text = displayValue(display?.moisture, 1)
+        homeSensorValueLabels["Fertility"]?.text = displayValue(display?.fertility, 0)
+
+        homeRecommendationLabel?.text = when {
+            waitingForUsb -> "Menunggu data baru dari USB. Data riwayat tidak digunakan sebagai pengganti nilai sensor langsung."
+            display == null -> "Belum ada pengukuran. Hubungkan sensor atau masukkan hasil tanah untuk memperoleh analisis dan rekomendasi."
+            n != null && p != null &&
+                SoilScience.nitrogenClass(n, db).label in listOf("Sangat rendah", "Rendah") &&
+                SoilScience.phosphorusClass(p, display?.pMethod ?: "sensor", db).label in listOf("Sangat rendah", "Rendah") ->
+                "Periksa kecukupan N dan P berdasarkan nilai ${if (isLive) "sensor langsung" else "pengukuran tersimpan"}. Pastikan kalibrasi dan metode telah sesuai."
+            else -> "Hasil ${if (isLive) "sensor langsung" else "pengukuran tersimpan"} siap ditinjau. Periksa rekomendasi sesuai komoditas dan umur tanaman."
+        }
     }
 
     private fun renderFarms(body: LinearLayout) {
@@ -413,26 +578,140 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderMeasure(body: LinearLayout) {
+        measureUsbValueLabels.clear()
+        measureUsbStatusLabel = null
+        measureUsbHintLabel = null
+
         val farm = db.activeFarm()
-        addPageIntro(body, "Pengukuran Tanah", "Masukkan hasil sensor yang telah dikalibrasi atau hasil uji laboratorium.")
-        val status = card()
-        status.addView(label("Sensor USB 8-in-1", 16f, TEXT, true))
-        status.addView(label(if (usbConnected) "● Terhubung" else "● Belum terhubung", 13f, if (usbConnected) GREEN else 0xFFB36A17.toInt(), true))
-        status.addView(label(if (farm == null) "Tambahkan dan pilih lahan terlebih dahulu." else "Lahan aktif: ${farm.name}", 12f, MUTED, false))
-        status.addView(actionButton("Pengaturan Sensor & Konektivitas") { navigate(Screen.SENSOR) })
-        body.addView(status)
-        val form = card()
-        form.addView(label("Input Pengukuran", 17f, TEXT, true))
-        form.addView(label("Nilai N dari sensor diperlakukan sebagai N-tersedia. pH di luar 0–14 ditolak sebagai data tidak valid.", 12f, MUTED, false))
-        form.addView(actionButton("＋ Masukkan Data Pengukuran") { if (farm == null) toast("Tambahkan lahan terlebih dahulu.") else showMeasurementDialog() })
-        body.addView(form)
+        addPageIntro(body, "Pengukuran Tanah", "Pembacaan USB OTG tampil otomatis. Input manual tetap tersedia sebagai alternatif.")
+
+        val connection = card()
+        connection.addView(label("Koneksi Soil Meter 8-in-1", 16f, TEXT, true))
+        measureUsbStatusLabel = label(
+            if (usbConnected && lastSensorSample != null) "● USB terhubung · menerima data" else if (usbConnected) "● USB terhubung · menunggu data sensor" else "● USB belum terhubung",
+            13f, if (usbConnected) GREEN else 0xFFB36A17.toInt(), true
+        )
+        connection.addView(measureUsbStatusLabel)
+        connection.addView(label(if (farm == null) "Pilih atau buat lahan aktif agar hasil USB dapat disimpan otomatis." else "Lahan aktif: ${farm.name}", 12f, MUTED, false))
+        val usbActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val connectButton = actionButton(if (usbConnected) "Putuskan USB" else "Hubungkan USB OTG") {
+            if (usbConnected) disconnectUsb() else requestUsbConnection()
+        }
+        usbActions.addView(connectButton, LinearLayout.LayoutParams(0, -2, 1f))
+        usbActions.addView(actionButton("Status sensor") { navigate(Screen.SENSOR) }, LinearLayout.LayoutParams(0, -2, 1f))
+        connection.addView(usbActions)
+        body.addView(connection)
+
+        val live = card()
+        live.addView(label("HASIL SENSOR OTOMATIS", 15f, GREEN, true))
+        live.addView(label("Nilai berikut diperbarui setiap kali respons USB diterima. Koreksi kalibrasi aktif diterapkan sebelum nilai ditampilkan.", 11f, MUTED, false))
+
+        fun liveRow(key: String, title: String, unit: String) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(8), dp(9), dp(8), dp(9))
+            }
+            val left = label(title, 13f, TEXT, false)
+            val value = label("—", 14f, TEXT, true).apply { gravity = Gravity.END }
+            measureUsbValueLabels[key] = value
+            row.addView(left, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(value)
+            if (unit.isNotBlank()) row.addView(label(" $unit", 11f, MUTED, false))
+            live.addView(row)
+            live.addView(View(this).apply { setBackgroundColor(BORDER) }, LinearLayout.LayoutParams(-1, dp(1)))
+        }
+        liveRow("N", "N tersedia", "mg/kg")
+        liveRow("P", "P tersedia", "mg/kg")
+        liveRow("K", "K tersedia", "mg/kg")
+        liveRow("pH", "pH tanah", "")
+        liveRow("EC_µS/cm", "EC / konduktivitas", "µS/cm")
+        liveRow("Suhu", "Suhu tanah", "°C")
+        liveRow("Kelembapan", "Kelembapan / AWC*", "%")
+        liveRow("Fertility", "Fertility (indeks meter)", "")
+        measureUsbHintLabel = label("Menunggu frame dari sensor. Pastikan izin USB diberikan dan meter mengirim respons.", 11f, MUTED, false)
+        measureUsbHintLabel?.setPadding(0, dp(10), 0, dp(2))
+        live.addView(measureUsbHintLabel)
+        live.addView(label("*Kelembapan menjadi AWC 0–100% hanya setelah kalibrasi PWP–FC tersimpan. N dibaca sebagai N-tersedia.", 10f, MUTED, false))
+        live.addView(actionButton("Simpan pembacaan USB sekarang") {
+            val sample = lastSensorSample
+            when {
+                farm == null -> toast("Pilih lahan aktif terlebih dahulu.")
+                !usbConnected || sample == null -> toast("Belum ada data langsung dari USB Soil Meter.")
+                !calibratedSample(sample).valid -> toast(calibratedSample(sample).calibrationNote)
+                persistUsbSample(sample, force = true) -> toast("Pembacaan USB berhasil disimpan ke riwayat ${farm.name}.")
+                else -> toast("Pembacaan USB belum dapat disimpan.")
+            }
+        })
+        live.addView(label("Penyimpanan otomatis: satu rekaman per menit selama USB aktif dan lahan sudah dipilih. Nilai pada tabel tetap diperbarui pada setiap respons sensor.", 10f, MUTED, false))
+        body.addView(live)
+
+        val manual = card()
+        manual.addView(label("INPUT MANUAL / LABORATORIUM", 15f, TEXT, true))
+        manual.addView(label("Gunakan hanya bila pembacaan USB tidak tersedia atau Anda memasukkan hasil analisis laboratorium. Metode P dan K tetap harus dipilih.", 11f, MUTED, false))
+        manual.addView(actionButton("＋ Masukkan Data Manual") {
+            if (farm == null) toast("Tambahkan lahan terlebih dahulu.") else showMeasurementDialog()
+        })
+        body.addView(manual)
+
         val latest = farm?.let { db.latestReading(it.id) }
         if (latest != null) {
-            val c = card(); c.addView(label("Pengukuran terakhir", 15f, GREEN, true)); c.addView(label(formatDate(latest.measuredAt), 12f, MUTED, false))
-            c.addView(label("N ${SoilScience.fmt(latest.nitrogen)} · P ${SoilScience.fmt(latest.phosphorus)} · K ${SoilScience.fmt(latest.potassium)}", 14f, TEXT, true))
-            c.addView(label("pH ${SoilScience.fmt(latest.ph, 2)} · EC ${SoilScience.fmt(latest.ec)}", 13f, TEXT, false))
-            body.addView(c)
+            val saved = card()
+            saved.addView(label("PENGUKURAN TERSIMPAN TERAKHIR", 14f, GREEN, true))
+            saved.addView(label(formatDate(latest.measuredAt), 11f, MUTED, false))
+            parameterRow(saved, "N tersedia", "${SoilScience.fmt(latest.nitrogen)} mg/kg", latest.source)
+            parameterRow(saved, "P tersedia", "${SoilScience.fmt(latest.phosphorus)} mg/kg", "")
+            parameterRow(saved, "K tersedia", "${SoilScience.fmt(latest.potassium)} mg/kg", "")
+            parameterRow(saved, "pH", SoilScience.fmt(latest.ph, 2), if (latest.ph != null && latest.ph !in 0.0..14.0) "Tidak valid" else "")
+            parameterRow(saved, "EC", "${SoilScience.fmt(latest.ec)} ${if (latest.ecUnit == "ds") "dS/m" else "µS/cm"}", "")
+            parameterRow(saved, "Suhu tanah", "${SoilScience.fmt(latest.temperature, 1)} °C", "")
+            parameterRow(saved, "Kelembapan tanah", "${SoilScience.fmt(latest.moisture, 1)} %", "")
+            parameterRow(saved, "Fertility meter", SoilScience.fmt(latest.fertility, 0), "Indeks alat")
+            if (latest.calibrationApplied.isNotBlank()) {
+                saved.addView(label("Kalibrasi diterapkan: ${latest.calibrationApplied}", 10f, GREEN, false))
+            } else {
+                saved.addView(label("Tidak ada koreksi kalibrasi yang tercatat pada rekaman ini.", 10f, MUTED, false))
+            }
+            body.addView(saved)
         }
+
+        lastSensorSample?.let { updateMeasureLiveValues(it) } ?: updateMeasureLiveValues(null)
+    }
+
+    private fun updateMeasureLiveValues(sample: SoilMeter8In1Protocol.Sample?) {
+        if (sample == null) {
+            measureUsbValueLabels.values.forEach { it.text = "—" }
+            measureUsbStatusLabel?.text = if (usbConnected) "● USB terhubung · menunggu respons data" else "● USB belum terhubung"
+            measureUsbStatusLabel?.setTextColor(if (usbConnected) GREEN else 0xFFB36A17.toInt())
+            measureUsbHintLabel?.text = "Belum ada frame 19-byte yang berhasil dibaca. Status koneksi USB saja belum membuktikan sensor sudah mengirim data."
+            return
+        }
+        val value = calibratedSample(sample)
+        val display = mapOf(
+            "N" to SoilScience.fmt(value.n, 1),
+            "P" to SoilScience.fmt(value.p, 1),
+            "K" to SoilScience.fmt(value.k, 1),
+            "pH" to SoilScience.fmt(value.ph, 2),
+            "EC_µS/cm" to SoilScience.fmt(value.ecUs, 0),
+            "Suhu" to SoilScience.fmt(value.temperature, 1),
+            "Kelembapan" to SoilScience.fmt(value.moisture, 1),
+            "Fertility" to SoilScience.fmt(value.fertility, 0)
+        )
+        display.forEach { (key, text) -> measureUsbValueLabels[key]?.text = text }
+        val age = if (lastSensorReceivedAtElapsed > 0L) ((SystemClock.elapsedRealtime() - lastSensorReceivedAtElapsed) / 1000L).coerceAtLeast(0L) else 0L
+        val connectedAndFresh = usbConnected && age <= 5L
+        measureUsbStatusLabel?.text = when {
+            !usbConnected -> "● USB terputus · menampilkan sampel terakhir"
+            connectedAndFresh -> "● USB terhubung · data otomatis masuk"
+            else -> "● USB terhubung · menunggu frame berikutnya"
+        }
+        measureUsbStatusLabel?.setTextColor(if (connectedAndFresh) GREEN else 0xFFB36A17.toInt())
+        measureUsbHintLabel?.text = if (value.valid) {
+            "Frame diterima ${age} detik lalu · ${value.calibrationNote} · pH valid."
+        } else {
+            "DATA TIDAK VALID · ${value.calibrationNote}"
+        }
+        measureUsbHintLabel?.setTextColor(if (value.valid) MUTED else 0xFFB36A17.toInt())
     }
 
     private fun renderAnalysis(body: LinearLayout) {
@@ -519,7 +798,14 @@ class MainActivity : AppCompatActivity() {
         addPageIntro(body, "Sensor & Konektivitas", "USB OTG · Soil Meter 8-in-1 CH34x · protokol pembacaan dari Soil Detector 1.0.2-2.")
         val sensor = card()
         sensor.addView(label("🔌  USB Soil Meter 8-in-1", 17f, TEXT, true))
-        sensor.addView(label(if (usbConnected) "● Terhubung · polling aktif" else "● ${if (supportedSoilMeterDevices().isEmpty()) "Belum terdeteksi" else "Perangkat terdeteksi"}", 13f, if (usbConnected) GREEN else 0xFFB36A17.toInt(), true))
+        val hasRecentFrame = lastSensorSample != null && lastSensorReceivedAtElapsed > 0L && SystemClock.elapsedRealtime() - lastSensorReceivedAtElapsed <= 5_000L
+        val usbStatusText = when {
+            usbConnected && hasRecentFrame -> "● Terhubung · data sensor diterima"
+            usbConnected -> "● Terhubung · menunggu respons sensor"
+            supportedSoilMeterDevices().isEmpty() -> "● Belum terdeteksi"
+            else -> "● Perangkat terdeteksi · belum terhubung"
+        }
+        sensor.addView(label(usbStatusText, 13f, if (usbConnected && hasRecentFrame) GREEN else 0xFFB36A17.toInt(), true))
         sensor.addView(label("Driver CH340/CH341 · VID 0x1A86 · 9600 baud · 8 data bit · tanpa parity · 1 stop bit", 11f, MUTED, false))
         val devices = supportedSoilMeterDevices()
         if (devices.isEmpty()) {
@@ -568,48 +854,95 @@ class MainActivity : AppCompatActivity() {
         body.addView(actionButton("Input Pengukuran Manual") { if (db.activeFarm() == null) toast("Tambahkan lahan dahulu.") else showMeasurementDialog() })
     }
 
+    private data class SensorParameterValue(
+        val value: Double,
+        val applied: Boolean,
+        val status: String
+    )
+
     private data class CalibratedSensorSample(
         val temperature: Double, val moisture: Double, val ecUs: Double, val ph: Double,
         val n: Double, val p: Double, val k: Double, val fertility: Double,
-        val calibrated: Boolean, val valid: Boolean, val calibrationNote: String
+        val calibrated: Boolean, val valid: Boolean, val calibrationNote: String,
+        val appliedParameters: List<String>, val skippedCalibrationParameters: List<String>
     )
 
-    private fun applySensorCalibration(parameter: String, raw: Double): Pair<Double?, Boolean> {
-        val cal = db.calibration(parameter) ?: return raw to false
-        val inRange = raw >= cal.minX && raw <= cal.maxX
-        val value = SoilScience.applyCalibration(cal, raw, parameter)
-        return value to (inRange && cal.enabled)
+    /**
+     * Apply a calibration only inside the recorded sensor domain and only when the
+     * corrected value remains physically admissible. Outside that domain we keep the
+     * raw value and expose the reason instead of silently claiming it was calibrated.
+     */
+    private fun applySensorCalibration(parameter: String, raw: Double): SensorParameterValue {
+        val cal = db.calibration(parameter)
+            ?: return SensorParameterValue(raw, false, "tanpa kalibrasi")
+        if (!cal.enabled) return SensorParameterValue(raw, false, "kalibrasi nonaktif")
+        if (!raw.isFinite()) return SensorParameterValue(raw, false, "nilai mentah tidak valid")
+        if (raw < cal.minX || raw > cal.maxX) {
+            return SensorParameterValue(raw, false, "di luar rentang kalibrasi")
+        }
+        val transform = CalibrationTransformSpec(
+            enabled = cal.enabled, modelType = cal.modelType,
+            rawLow = cal.rawLow, valueHigh = cal.valueHigh, rawHigh = cal.rawHigh,
+            slope = cal.slope, intercept = cal.intercept, minX = cal.minX, maxX = cal.maxX
+        )
+        val outcome = SensorCalibrationMath.apply(parameter, raw, transform)
+        return if (outcome.applied && outcome.value != null) {
+            SensorParameterValue(outcome.value, true, "terkalibrasi")
+        } else {
+            SensorParameterValue(raw, false, outcome.status)
+        }
     }
 
     private fun calibratedSample(sample: SoilMeter8In1Protocol.Sample): CalibratedSensorSample {
+        // The USB meter reports EC in µS/cm. If calibration was entered in dS/m,
+        // convert before applying it and convert the corrected result back for storage/display.
+        val ecMicroCalibration = db.calibration("EC_µS/cm")
+        val ecDsmCalibration = db.calibration("EC_dS/m")
+        val ecParameter = when {
+            ecMicroCalibration?.enabled == true -> "EC_µS/cm"
+            ecDsmCalibration?.enabled == true -> "EC_dS/m"
+            ecMicroCalibration != null -> "EC_µS/cm"
+            ecDsmCalibration != null -> "EC_dS/m"
+            else -> "EC_µS/cm"
+        }
+        val ecRawInSelectedUnit = if (ecParameter == "EC_dS/m") sample.ecMicroSiemensCm / 1000.0 else sample.ecMicroSiemensCm
         val values = listOf(
             "Suhu" to sample.temperatureC,
             "Kelembapan" to sample.moisturePercent,
-            "EC_µS/cm" to sample.ecMicroSiemensCm,
+            ecParameter to ecRawInSelectedUnit,
             "pH" to sample.ph,
             "N" to sample.nitrogenAvailableMgKg,
             "P" to sample.phosphorusMgKg,
             "K" to sample.potassiumMgKg,
             "Fertility" to sample.fertilityValue
         ).map { (key, raw) -> key to applySensorCalibration(key, raw) }
-        val map = values.associate { it.first to it.second.first }
-        val wasCalibrated = values.any { it.second.second }
+        val map = values.associate { it.first to it.second.value }
+        val appliedParameters = values.filter { it.second.applied }.map { it.first }
+        val skippedCalibrationParameters = values.filter {
+            it.second.status != "tanpa kalibrasi" && !it.second.applied
+        }.map { "${it.first} (${it.second.status})" }
+        val wasCalibrated = appliedParameters.isNotEmpty()
         val temp = map["Suhu"] ?: Double.NaN
         val moisture = map["Kelembapan"] ?: Double.NaN
-        val ec = map["EC_µS/cm"] ?: Double.NaN
+        val ecInSelectedUnit = map[ecParameter] ?: Double.NaN
+        val ec = if (ecParameter == "EC_dS/m") ecInSelectedUnit * 1000.0 else ecInSelectedUnit
         val ph = map["pH"] ?: Double.NaN
         val n = map["N"] ?: Double.NaN
         val p = map["P"] ?: Double.NaN
         val k = map["K"] ?: Double.NaN
         val fertility = map["Fertility"] ?: Double.NaN
         val valid = sample.phValid && ph in 0.0..14.0 && listOf(temp, moisture, ec, n, p, k, fertility).all { it.isFinite() && it >= 0.0 }
-        val note = when {
-            !valid && wasCalibrated -> "Data ditolak: hasil kalibrasi tidak valid atau pH di luar 0–14."
-            !valid -> "Data ditolak: pH tidak berada dalam rentang 0–14."
-            wasCalibrated -> "Koreksi dua titik dari database kalibrasi lokal diterapkan."
-            else -> "Tidak ada koreksi kalibrasi; nilai mengikuti respons meter."
+        val calibrationParts = buildList {
+            if (appliedParameters.isNotEmpty()) add("kalibrasi diterapkan: ${appliedParameters.joinToString(", ")}")
+            if (skippedCalibrationParameters.isNotEmpty()) add("nilai mentah dipertahankan (${skippedCalibrationParameters.joinToString(", ")})")
+            if (appliedParameters.isEmpty() && skippedCalibrationParameters.isEmpty()) add("tidak ada kalibrasi aktif; mengikuti nilai meter")
         }
-        return CalibratedSensorSample(temp, moisture, ec, ph, n, p, k, fertility, wasCalibrated, valid, note)
+        val note = calibrationParts.joinToString("; ")
+        val statusNote = if (valid) note else "Data tidak valid (pH wajib 0–14 dan semua field sensor harus numerik nonnegatif); $note"
+        return CalibratedSensorSample(
+            temp, moisture, ec, ph, n, p, k, fertility, wasCalibrated, valid,
+            statusNote, appliedParameters, skippedCalibrationParameters
+        )
     }
 
     private fun sensorSampleSummary(sample: SoilMeter8In1Protocol.Sample?): String {
@@ -625,59 +958,64 @@ class MainActivity : AppCompatActivity() {
             "P tersedia: ${SoilScience.fmt(value.p)} mg/kg",
             "K tersedia: ${SoilScience.fmt(value.k)} mg/kg",
             "Fertility (field meter): ${SoilScience.fmt(value.fertility)}",
-            if (value.calibrated) "Koreksi kalibrasi: aktif" else "Koreksi kalibrasi: tidak aktif"
+            value.calibrationNote
         ).joinToString("\n")
-    }
-
-    private fun rawSensorValue(sample: SoilMeter8In1Protocol.Sample, key: String): Double = when(key) {
-        "Suhu" -> sample.temperatureC; "Kelembapan" -> sample.moisturePercent; "EC_µS/cm" -> sample.ecMicroSiemensCm; "pH" -> sample.ph; "N" -> sample.nitrogenAvailableMgKg; "P" -> sample.phosphorusMgKg; "K" -> sample.potassiumMgKg; "Fertility" -> sample.fertilityValue; else -> Double.NaN
     }
 
     private fun onSoilMeterSample(sample: SoilMeter8In1Protocol.Sample) {
         lastSensorSample = sample
+        lastSensorReceivedAtElapsed = SystemClock.elapsedRealtime()
         val calibrated = calibratedSample(sample)
         val validMessage = if (calibrated.valid) "Frame valid · 8 field terbaca" else "Frame diterima tetapi hasil tidak valid · ${calibrated.calibrationNote}"
         rawHex = "$validMessage\n${sample.rawFrameHex}"
-        if (calibrated.valid) {
-            val now = SystemClock.elapsedRealtime()
-            val farm = db.activeFarm()
-            if (farm != null && (lastSensorStoredElapsed == 0L || now - lastSensorStoredElapsed >= SoilMeter8In1Protocol.HISTORY_INTERVAL_MS)) {
-                try {
-                    db.saveReading(SoilReading(
-                        farmId = farm.id,
-                        nitrogen = calibrated.n,
-                        phosphorus = calibrated.p,
-                        potassium = calibrated.k,
-                        ph = calibrated.ph,
-                        ec = calibrated.ecUs,
-                        ecUnit = "us",
-                        moisture = calibrated.moisture,
-                        temperature = calibrated.temperature,
-                        note = listOf(
-                            "Respons Soil Detector 1.0.2-2",
-                            "Fertility meter=${SoilScience.fmt(calibrated.fertility)}",
-                            calibrated.calibrationNote
-                        ).joinToString(" · "),
-                        source = if (calibrated.calibrated) "usb-soil-meter-8in1-calibrated" else "usb-soil-meter-8in1",
-                        fertility = calibrated.fertility,
-                        rawFrame = sample.rawFrameHex,
-                        rawSensorValues = org.json.JSONObject().apply {
-                            put("Suhu", sample.temperatureC); put("Kelembapan", sample.moisturePercent); put("EC_µS/cm", sample.ecMicroSiemensCm)
-                            put("pH", sample.ph); put("N", sample.nitrogenAvailableMgKg); put("P", sample.phosphorusMgKg); put("K", sample.potassiumMgKg); put("Fertility", sample.fertilityValue)
-                        }.toString(),
-                        calibrationApplied = listOf("Suhu","Kelembapan","EC_µS/cm","pH","N","P","K","Fertility").filter { db.calibration(it)?.let { c -> c.enabled && rawSensorValue(sample,it) in c.minX..c.maxX } == true }.joinToString(","),
-                        pMethod = "sensor", kMethod = "sensor", ecMethod = "sensor"
-                    ))
-                    lastSensorStoredElapsed = now
-                } catch (error: Exception) {
-                    android.util.Log.e("SoilIntelliSense", "Unable to persist USB sample", error)
-                }
-            }
-        }
+        if (calibrated.valid) persistUsbSample(sample, force = false)
         mainHandler.post {
             if (destroyed) return@post
             sensorLiveLabel?.text = sensorSampleSummary(sample)
             if (screen == Screen.SENSOR && ::rawDataLabel.isInitialized) rawDataLabel.text = rawHex
+            if (screen == Screen.MEASURE) updateMeasureLiveValues(sample)
+            if (screen == Screen.HOME) refreshHomeDashboard()
+        }
+    }
+
+    /** Save the current calibrated USB sample. Automatic mode rate-limits to one record per minute. */
+    private fun persistUsbSample(sample: SoilMeter8In1Protocol.Sample, force: Boolean): Boolean {
+        val calibrated = calibratedSample(sample)
+        if (!calibrated.valid) return false
+        val farm = db.activeFarm() ?: return false
+        val now = SystemClock.elapsedRealtime()
+        if (!force && lastSensorStoredElapsed != 0L && now - lastSensorStoredElapsed < SoilMeter8In1Protocol.HISTORY_INTERVAL_MS) return false
+        return try {
+            db.saveReading(SoilReading(
+                farmId = farm.id,
+                nitrogen = calibrated.n,
+                phosphorus = calibrated.p,
+                potassium = calibrated.k,
+                ph = calibrated.ph,
+                ec = calibrated.ecUs,
+                ecUnit = "us",
+                moisture = calibrated.moisture,
+                temperature = calibrated.temperature,
+                note = listOf(
+                    "Respons Soil Detector 1.0.2-2",
+                    "Fertility meter=${SoilScience.fmt(calibrated.fertility)}",
+                    calibrated.calibrationNote
+                ).joinToString(" · "),
+                source = if (calibrated.calibrated) "usb-soil-meter-8in1-calibrated" else "usb-soil-meter-8in1",
+                fertility = calibrated.fertility,
+                rawFrame = sample.rawFrameHex,
+                rawSensorValues = org.json.JSONObject().apply {
+                    put("Suhu", sample.temperatureC); put("Kelembapan", sample.moisturePercent); put("EC_µS/cm", sample.ecMicroSiemensCm)
+                    put("pH", sample.ph); put("N", sample.nitrogenAvailableMgKg); put("P", sample.phosphorusMgKg); put("K", sample.potassiumMgKg); put("Fertility", sample.fertilityValue)
+                }.toString(),
+                calibrationApplied = calibrated.appliedParameters.joinToString(","),
+                pMethod = "sensor", kMethod = "sensor", ecMethod = "sensor"
+            ))
+            lastSensorStoredElapsed = now
+            true
+        } catch (error: Exception) {
+            android.util.Log.e("SoilIntelliSense", "Unable to persist USB sample", error)
+            false
         }
     }
 
@@ -703,6 +1041,16 @@ class MainActivity : AppCompatActivity() {
             c.addView(label(recordFarm?.name ?: "Lahan dihapus", 11f, MUTED, false))
             c.addView(label("N:${SoilScience.fmt(r.nitrogen)}  P:${SoilScience.fmt(r.phosphorus)}  K:${SoilScience.fmt(r.potassium)}", 12f, TEXT, true))
             c.addView(label("pH:${SoilScience.fmt(r.ph, 2)}  EC:${SoilScience.fmt(r.ec)} ${if (r.ecUnit == "ds") "dS/m" else "µS/cm"}", 12f, MUTED, false))
+            c.addView(label(
+                "Suhu tanah: ${SoilScience.fmt(r.temperature, 1)} °C  ·  Kelembapan: ${SoilScience.fmt(r.moisture, 1)} %",
+                11f, TEXT, false
+            ))
+            c.addView(label("Fertility meter: ${SoilScience.fmt(r.fertility, 0)} (indeks alat)", 11f, MUTED, false))
+            if (r.calibrationApplied.isNotBlank()) {
+                c.addView(label("Kalibrasi diterapkan: ${r.calibrationApplied}", 10f, GREEN, false))
+            } else if (r.source.contains("usb-soil-meter-8in1")) {
+                c.addView(label("Tidak ada parameter yang dikoreksi pada rekaman ini.", 10f, MUTED, false))
+            }
             c.addView(label(r.source.uppercase(Locale.ROOT), 9f, GREEN, true))
             body.addView(c)
         }
@@ -721,24 +1069,70 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderSettings(body: LinearLayout) {
-        addPageIntro(body, "Pengaturan", "Kalibrasi parameter, batas validitas, dan pengelolaan data lokal.")
-        val calibration = card(); calibration.addView(label("Kalibrasi Parameter", 15f, TEXT, true)); calibration.addView(label("Kalibrasi dua titik diterapkan otomatis ke input manual berikutnya. Untuk pH, nilai mentah dan hasil koreksi harus 0–14.", 12f, MUTED, false))
-        val calibrationKeys = listOf("N", "P", "K", "pH", "EC_µS/cm", "EC_dS/m", "Suhu", "Kelembapan", "Fertility")
-        val savedCalibration = calibrationKeys.mapNotNull { key -> db.calibration(key)?.let { key to it } }
-        if (savedCalibration.isEmpty()) calibration.addView(label("Belum ada titik kalibrasi yang disimpan.", 11f, MUTED, false))
-        else savedCalibration.forEach { (key, c) ->
-            calibration.addView(label("$key · ${c.modelType}: ${SoilScience.fmt(c.rawLow)} → ${SoilScience.fmt(c.valueLow)}; ${SoilScience.fmt(c.rawHigh)} → ${SoilScience.fmt(c.valueHigh)}${c.rmse?.let { " · RMSE ${SoilScience.fmt(it,4)} · MAE ${SoilScience.fmt(c.mae,4)} · Bias ${SoilScience.fmt(c.bias,4)}" } ?: ""}", 11f, GREEN, false))
+        addPageIntro(body, "Pengaturan", "Kalibrasi sensor, validitas data, serta pengelolaan data lokal.")
+
+        val calibration = card()
+        calibration.addView(label("KALIBRASI SENSOR", 15f, TEXT, true))
+        calibration.addView(label("Model kalibrasi diterapkan otomatis ke pembacaan USB OTG maupun input manual. Pilih satu parameter dan metode kalibrasi; aplikasi hanya menampilkan kolom yang diperlukan.", 12f, MUTED, false))
+        val savedCalibration = db.calibrations()
+        if (savedCalibration.isEmpty()) {
+            calibration.addView(label("Belum ada parameter yang dikalibrasi.", 12f, MUTED, false))
         }
-        calibration.addView(actionButton("Atur Kalibrasi") { showCalibrationDialog() }); body.addView(calibration)
-        val data = card(); data.addView(label("Database & Privasi", 15f, TEXT, true)); data.addView(label("Data lahan, pengukuran, dan kalibrasi tersimpan pada SQLite lokal di perangkat ini. Tidak ada sinkronisasi atau database cloud.", 12f, MUTED, false)); data.addView(actionButton("Ekspor Riwayat CSV") { exportCsv() }); body.addView(data)
-        val validation = card(); validation.addView(label("Validasi Data pH", 15f, TEXT, true)); validation.addView(label("Rentang input: 0,00–14,00. Nilai kosong boleh disimpan untuk pengukuran parsial; nilai di bawah 0 atau di atas 14 ditolak.", 12f, MUTED, false)); body.addView(validation)
-        val refs=db.referenceStats(); val refCard=card();refCard.addView(label("Database Referensi Agronomi",15f,TEXT,true));refs.forEach{(k,v)->parameterRow(refCard,k,v.toString(),"Tersimpan di SQLite lokal")};refCard.addView(label("Model: N-tersedia → N-total (fraksi 0,063); klasifikasi metode P/K; EC absolut; koreksi sensor maksimum 30%; substitusi NPK; kalkulator dolomit piringan; AWC PWP–FC.",11f,MUTED,false));body.addView(refCard)
+        savedCalibration.forEach { c ->
+            val modelLabel = when (c.modelType) {
+                "linear-two-point" -> "Linear dua titik"
+                "ph-buffer" -> "Buffer pH"
+                "pwp-fc" -> "PWP–FC → AWC"
+                "linear-regression" -> "Regresi linear"
+                else -> c.modelType
+            }
+            val entry = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(9), dp(8), dp(9), dp(8))
+                background = rounded(intArrayOf(0xFFF5F8F4.toInt(), 0xFFF5F8F4.toInt()), 10)
+            }
+            val parameterLabel = when (c.parameter) {
+                "N" -> "N tersedia"; "P" -> "P tersedia"; "K" -> "K tersedia"; "pH" -> "pH tanah"
+                "EC_µS/cm" -> "EC (µS/cm)"; "EC_dS/m" -> "EC (dS/m)"; "Suhu" -> "Suhu tanah"
+                "Kelembapan" -> "Kelembapan tanah"; "Fertility" -> "Fertility meter"
+                else -> c.parameter
+            }
+            entry.addView(label(parameterLabel, 13f, GREEN, true))
+            entry.addView(label("$modelLabel · ${if (c.enabled) "aktif" else "nonaktif"}", 11f, TEXT, true))
+            entry.addView(label("Rentang sensor: ${SoilScience.fmt(c.minX, 2)} – ${SoilScience.fmt(c.maxX, 2)}", 10f, MUTED, false))
+            entry.addView(label("${SoilScience.fmt(c.rawLow, 3)} → ${SoilScience.fmt(c.valueLow, 3)}  |  ${SoilScience.fmt(c.rawHigh, 3)} → ${SoilScience.fmt(c.valueHigh, 3)}", 10f, MUTED, false))
+            if (c.rmse != null || c.mae != null || c.bias != null) {
+                entry.addView(label("Validasi · RMSE ${SoilScience.fmt(c.rmse, 4)} · MAE ${SoilScience.fmt(c.mae, 4)} · Bias ${SoilScience.fmt(c.bias, 4)}", 10f, MUTED, false))
+            }
+            val lp = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) }
+            calibration.addView(entry, lp)
+        }
+        calibration.addView(actionButton("Atur / Perbarui Kalibrasi") { showCalibrationDialog() })
+        body.addView(calibration)
+
+        val data = card()
+        data.addView(label("DATABASE & PRIVASI", 15f, TEXT, true))
+        data.addView(label("Data lahan, pengukuran, dan kalibrasi tersimpan pada SQLite lokal di perangkat ini. Tidak ada sinkronisasi atau database cloud.", 12f, MUTED, false))
+        data.addView(actionButton("Ekspor Riwayat CSV") { exportCsv() })
+        body.addView(data)
+
+        val validation = card()
+        validation.addView(label("VALIDASI DATA pH", 15f, TEXT, true))
+        validation.addView(label("Rentang pH yang diterima adalah 0,00–14,00. Nilai mentah dan nilai setelah kalibrasi di luar rentang ini ditolak dan tidak disimpan sebagai hasil valid.", 12f, MUTED, false))
+        body.addView(validation)
+
+        val refs = db.referenceStats()
+        val refCard = card()
+        refCard.addView(label("DATABASE REFERENSI AGRONOMI", 15f, TEXT, true))
+        refs.forEach { (k, v) -> parameterRow(refCard, k, v.toString(), "SQLite lokal") }
+        refCard.addView(label("Model: N-tersedia → N-total (fraksi 0,063); klasifikasi metode P/K; EC absolut; koreksi sensor maksimum 30%; substitusi NPK; dolomit piringan; AWC PWP–FC.", 11f, MUTED, false))
+        body.addView(refCard)
         body.addView(actionButton("Tentang Aplikasi") { navigate(Screen.ABOUT) })
     }
 
     private fun renderAbout(body: LinearLayout) {
         addPageIntro(body, "Tentang Soil-IntelliSense", "Soil Intelligence")
-        val c = card(); c.addView(label("Soil-IntelliSense Native Android v1.4.4", 18f, GREEN, true)); c.addView(label("Aplikasi pemantauan kondisi tanah, interpretasi kesuburan, rekomendasi pemupukan, dan pencatatan pengukuran.", 13f, TEXT, false)); c.addView(label("Dibangun untuk mendukung pengamatan lapangan dan penyimpanan data lokal.", 12f, MUTED, false)); body.addView(c)
+        val c = card(); c.addView(label("Soil-IntelliSense Native Android v1.4.7", 18f, GREEN, true)); c.addView(label("Aplikasi pemantauan kondisi tanah, interpretasi kesuburan, rekomendasi pemupukan, dan pencatatan pengukuran.", 13f, TEXT, false)); c.addView(label("Dibangun untuk mendukung pengamatan lapangan dan penyimpanan data lokal.", 12f, MUTED, false)); body.addView(c)
     }
 
     private fun renderHelp(body: LinearLayout) {
@@ -763,24 +1157,28 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(16), dp(20), dp(12), dp(12))
         }
         val top = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(10), dp(8), dp(20)); background = rounded(intArrayOf(0xFF0B8A53.toInt(), 0xFF087348.toInt()), 16) }
-        top.addView(label("❧  Soil-IntelliSense", 21f, 0xFFFFFFFF.toInt(), true)); top.addView(label("Native Android · v1.4.4", 11f, 0xFFDDF2E5.toInt(), false)); panel.addView(top)
+        top.addView(label("❧  Soil-IntelliSense", 21f, 0xFFFFFFFF.toInt(), true)); top.addView(label("Native Android · v1.4.7", 11f, 0xFFDDF2E5.toInt(), false)); panel.addView(top)
+        val drawerItems = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val items = listOf(
-            "⌂" to ("Beranda" to Screen.HOME), "❧" to ("Analisis & Pupuk" to Screen.ANALYSIS),
-            "▥" to ("Perbandingan" to Screen.COMPARE), "▤" to ("Laporan" to Screen.REPORT),
-            "♧" to ("Sensor" to Screen.SENSOR), "⚙" to ("Pengaturan" to Screen.SETTINGS),
+            "⌂" to ("Beranda" to Screen.HOME), "◎" to ("Pengukuran" to Screen.MEASURE),
+            "❧" to ("Analisis & Pupuk" to Screen.ANALYSIS), "▥" to ("Perbandingan" to Screen.COMPARE),
+            "▤" to ("Laporan" to Screen.REPORT), "♧" to ("Sensor & Konektivitas" to Screen.SENSOR),
+            "⚙" to ("Pengaturan & Kalibrasi" to Screen.SETTINGS),
             "ⓘ" to ("Tentang Aplikasi" to Screen.ABOUT), "?" to ("Bantuan" to Screen.HELP)
         )
         items.forEach { (icon, pair) ->
             val (title, destination) = pair
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(8), dp(13), dp(8), dp(13))
+                setPadding(dp(8), dp(11), dp(8), dp(11))
+                setBackgroundColor(if (screen == destination) 0xFFE8F5EC.toInt() else 0x00000000)
                 setOnClickListener { navigate(destination) }
             }
             row.addView(label(icon, 20f, GREEN, true)); row.addView(label("  $title", 14f, TEXT, true))
-            panel.addView(row)
+            drawerItems.addView(row)
         }
-        panel.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
+        val drawerScroll = ScrollView(this).apply { isFillViewport = false; addView(drawerItems) }
+        panel.addView(drawerScroll, LinearLayout.LayoutParams(-1, 0, 1f))
         val logout = actionButton("↪  Keluar") {
             androidx.appcompat.app.AlertDialog.Builder(this)
                 .setTitle("Keluar dari Soil-IntelliSense?")
@@ -933,7 +1331,7 @@ class MainActivity : AppCompatActivity() {
                 val nt=raw(nTotal); if(nt!=null && nt !in 0.0..100.0) { toast("N-total laboratorium harus 0–100%."); return@setOnClickListener }
                 val pMethodCode=listOf("sensor","bray1","bray2","olsen")[pMethod.selectedItemPosition]
                 val kMethodCode=listOf("sensor","exchangeable","hcl")[kMethod.selectedItemPosition]
-                val applied=rawMap.filter{(key,x)->x!=null && db.calibration(key)!=null && x>= (db.calibration(key)?.minX ?: Double.NEGATIVE_INFINITY) && x<= (db.calibration(key)?.maxX ?: Double.POSITIVE_INFINITY)}.keys
+                val applied=rawMap.filter{(key,x)->x!=null && SoilScience.applyCalibrationStrict(db.calibration(key),x,key)!=null}.keys
                 val calibrated=applied.isNotEmpty()
                 val savedRaw=org.json.JSONObject().apply{rawMap.forEach{(k,v)->if(v!=null)put(k,v)}}.toString()
                 db.saveReading(SoilReading(
@@ -950,37 +1348,196 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showCalibrationDialog() {
-        val content=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(18),dp(4),dp(18),0)}
-        fun field(title:String,multiline:Boolean=false):EditText { content.addView(label(title,12f,MUTED,true)); return EditText(this).apply { inputType=android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL or android.text.InputType.TYPE_NUMBER_FLAG_SIGNED; textSize=13f; if(multiline){minLines=4;gravity=Gravity.TOP} else setSingleLine(true); content.addView(this) } }
-        val parameters=listOf("N","P","K","pH","EC_µS/cm","EC_dS/m","Suhu","Kelembapan","Fertility")
-        val parameter=Spinner(this).apply{adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,parameters)}
-        content.addView(label("Parameter",12f,MUTED,true));content.addView(parameter)
-        val modes=listOf("Linear dua titik","Buffer pH 4,00 dan 6,86/7,00","PWP–FC → AWC 0–100%","Regresi linear + validasi independen")
-        val mode=Spinner(this).apply{adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,modes)}
-        content.addView(label("Model kalibrasi",12f,MUTED,true));content.addView(mode)
-        val raw1=field("Nilai sensor mentah titik pertama / PWP / buffer pH 4")
-        val ref1=field("Nilai referensi titik pertama (diabaikan untuk PWP–FC)")
-        val raw2=field("Nilai sensor mentah titik kedua / FC / buffer pH tinggi")
-        val ref2=field("Nilai referensi titik kedua / 6,86 atau 7,00")
-        val train=field("Data latih regresi — minimal 5 baris: sensor,referensi",true)
-        val validation=field("Validasi independen — minimal 3 baris: sensor,referensi",true)
-        val note=field("Catatan kalibrasi (opsional)")
-        val oldNote=TextView(this).apply{ textSize=11f; setTextColor(MUTED); text="Regresi menghitung slope/intercept dari data latih dan melaporkan RMSE, MAE, bias dari data validasi. Koreksi hanya aktif di rentang sensor data latih. Jangan menggunakan data validasi sebagai data pelatihan."; setPadding(0,dp(8),0,dp(8)); content.addView(this) }
-        val scroll=ScrollView(this).apply{addView(content)}
-        val dialog=androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Kalibrasi & Validasi Sensor").setView(scroll).setNegativeButton("Batal",null).setPositiveButton("Simpan Model",null).create()
-        dialog.setOnShowListener{
-            dialog.getButton(-1).setOnClickListener{
-                fun d(e:EditText):Double?=e.text.toString().trim().replace(',','.').toDoubleOrNull()
-                val key=parameter.selectedItem.toString(); val m=mode.selectedItemPosition
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(10))
+        }
+        val parameterOptions = listOf(
+            "N" to "N tersedia (mg/kg)",
+            "P" to "P tersedia (mg/kg)",
+            "K" to "K tersedia (mg/kg)",
+            "pH" to "pH tanah",
+            "EC_µS/cm" to "EC (µS/cm)",
+            "EC_dS/m" to "EC (dS/m)",
+            "Suhu" to "Suhu tanah (°C)",
+            "Kelembapan" to "Kelembapan tanah (%)",
+            "Fertility" to "Fertility meter (indeks)"
+        )
+        val parameterKeys = parameterOptions.map { it.first }
+        val parameter = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, parameterOptions.map { it.second })
+        }
+        content.addView(label("1. PILIH PARAMETER", 12f, GREEN, true))
+        content.addView(parameter)
+
+        val mode = Spinner(this)
+        content.addView(label("2. PILIH METODE KALIBRASI", 12f, GREEN, true).apply { setPadding(0, dp(12), 0, dp(3)) })
+        content.addView(mode)
+
+        fun fieldGroup(title: String, hint: String, multiline: Boolean = false, textOnly: Boolean = false): Pair<LinearLayout, EditText> {
+            val group = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(4), 0, dp(4))
+            }
+            val caption = label(title, 11f, MUTED, true)
+            val input = EditText(this).apply {
+                this.hint = hint
+                textSize = 14f
+                setTextColor(TEXT)
+                setHintTextColor(0xFF8A968D.toInt())
+                inputType = if (multiline) {
+                    android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                } else if (textOnly) {
+                    android.text.InputType.TYPE_CLASS_TEXT
+                } else {
+                    android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL or android.text.InputType.TYPE_NUMBER_FLAG_SIGNED
+                }
+                setPadding(dp(12), dp(9), dp(12), dp(9))
+                background = rounded(intArrayOf(0xFFF5F8F5.toInt(), 0xFFF5F8F5.toInt()), 9)
+                if (multiline) {
+                    minLines = 4
+                    gravity = Gravity.TOP or Gravity.START
+                } else {
+                    setSingleLine(true)
+                }
+            }
+            group.addView(caption)
+            group.addView(input, LinearLayout.LayoutParams(-1, if (multiline) dp(104) else dp(46)))
+            return group to input
+        }
+
+        val linearSection = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        linearSection.addView(label("3. MASUKKAN DUA PASANG NILAI", 12f, GREEN, true).apply { setPadding(0, dp(12), 0, dp(2)) })
+        val (raw1Group, raw1) = fieldGroup("Nilai sensor titik 1", "Contoh: 125")
+        val (ref1Group, ref1) = fieldGroup("Nilai referensi titik 1", "Contoh: 100")
+        val (raw2Group, raw2) = fieldGroup("Nilai sensor titik 2", "Contoh: 450")
+        val (ref2Group, ref2) = fieldGroup("Nilai referensi titik 2", "Contoh: 400")
+        listOf(raw1Group, ref1Group, raw2Group, ref2Group).forEach { linearSection.addView(it) }
+        content.addView(linearSection)
+
+        val pHSection = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        pHSection.addView(label("3. KALIBRASI DENGAN LARUTAN BUFFER", 12f, GREEN, true).apply { setPadding(0, dp(12), 0, dp(2)) })
+        val (phRaw4Group, phRaw4) = fieldGroup("Pembacaan sensor pada buffer pH 4,00", "Masukkan angka yang tampil di meter")
+        val (phRawHighGroup, phRawHigh) = fieldGroup("Pembacaan sensor pada buffer kedua", "Masukkan angka yang tampil di meter")
+        val (phRefHighGroup, phRefHigh) = fieldGroup("Nilai buffer kedua", "6,86 atau 7,00")
+        phRefHigh.setText("7.00")
+        listOf(phRaw4Group, phRawHighGroup, phRefHighGroup).forEach { pHSection.addView(it) }
+        content.addView(pHSection)
+
+        val awcSection = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        awcSection.addView(label("3. KALIBRASI KELEMBAPAN TANAH", 12f, GREEN, true).apply { setPadding(0, dp(12), 0, dp(2)) })
+        awcSection.addView(label("Lakukan pembacaan pada sampel/titik tanah yang sama. PWP menjadi 0% AWC dan FC menjadi 100% AWC.", 11f, MUTED, false))
+        val (pwpGroup, pwpRaw) = fieldGroup("Nilai sensor saat kondisi PWP", "Pembacaan mentah meter pada PWP")
+        val (fcGroup, fcRaw) = fieldGroup("Nilai sensor saat kondisi FC", "Pembacaan mentah meter pada FC")
+        awcSection.addView(pwpGroup); awcSection.addView(fcGroup)
+        content.addView(awcSection)
+
+        val regressionSection = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        regressionSection.addView(label("3. DATA REGRESI DAN VALIDASI", 12f, GREEN, true).apply { setPadding(0, dp(12), 0, dp(2)) })
+        regressionSection.addView(label("Gunakan pasangan sensor,referensi. Data latih minimal 5 baris dan validasi independen minimal 3 baris.", 11f, MUTED, false))
+        val (trainGroup, train) = fieldGroup("Data latih (satu pasangan per baris)", "100,98.5\n200,202\n300,298", true)
+        val (validationGroup, validation) = fieldGroup("Data validasi independen", "150,151\n250,249\n350,352", true)
+        regressionSection.addView(trainGroup); regressionSection.addView(validationGroup)
+        content.addView(regressionSection)
+
+        val (noteGroup, note) = fieldGroup("Catatan (opsional)", "Contoh: tanggal, standar, alat referensi", textOnly = true)
+        content.addView(noteGroup)
+        val info = label("Koreksi hanya berlaku dalam rentang nilai sensor yang digunakan saat kalibrasi. Nilai pH mentah dan hasil koreksi wajib berada pada rentang 0–14.", 10f, MUTED, false)
+        info.setPadding(0, dp(10), 0, dp(2))
+        content.addView(info)
+
+        val scroll = ScrollView(this).apply {
+            isFillViewport = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(content)
+        }
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Kalibrasi Sensor")
+            .setView(scroll)
+            .setNegativeButton("Batal", null)
+            .setPositiveButton("Simpan Kalibrasi", null)
+            .create()
+
+        var availableModes: List<Pair<Int, String>> = emptyList()
+        fun selectedModeId(): Int = availableModes.getOrNull(mode.selectedItemPosition)?.first ?: 0
+        fun updateModeVisibility() {
+            val id = selectedModeId()
+            linearSection.visibility = if (id == 0) View.VISIBLE else View.GONE
+            pHSection.visibility = if (id == 1) View.VISIBLE else View.GONE
+            awcSection.visibility = if (id == 2) View.VISIBLE else View.GONE
+            regressionSection.visibility = if (id == 3) View.VISIBLE else View.GONE
+            noteGroup.visibility = View.VISIBLE
+            info.text = when (id) {
+                1 -> "Gunakan buffer pH bersertifikat. Buffer pertama ditetapkan pH 4,00; buffer kedua 6,86 atau 7,00. Hasil koreksi pH wajib 0–14."
+                2 -> "PWP–FC mengubah pembacaan kelembapan relatif menjadi AWC 0–100%. Gunakan kondisi dan kedalaman sampel yang sebanding."
+                3 -> "Regresi dihitung dari data latih; RMSE, MAE, dan bias dilaporkan dari validasi independen. Koreksi dibatasi pada rentang sensor data latih."
+                else -> "Koreksi hanya berlaku dalam rentang nilai sensor yang digunakan saat kalibrasi. Untuk pH, nilai mentah dan hasil koreksi wajib 0–14."
+            }
+        }
+        fun setModeOptions(parameterKey: String) {
+            availableModes = when (parameterKey) {
+                "pH" -> listOf(0 to "Linear dua titik", 1 to "Buffer pH 4,00 + 6,86/7,00", 3 to "Regresi linear + validasi")
+                "Kelembapan" -> listOf(0 to "Linear dua titik", 2 to "PWP–FC → AWC 0–100%", 3 to "Regresi linear + validasi")
+                else -> listOf(0 to "Linear dua titik", 3 to "Regresi linear + validasi")
+            }
+            mode.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, availableModes.map { it.second })
+            mode.setSelection(0)
+            updateModeVisibility()
+        }
+
+        dialog.setOnShowListener {
+            dialog.window?.setLayout((resources.displayMetrics.widthPixels * 0.94f).toInt(), (resources.displayMetrics.heightPixels * 0.84f).toInt())
+            parameter.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+                override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    setModeOptions(parameterKeys[position])
+                }
+            }
+            mode.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+                override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) { updateModeVisibility() }
+            }
+            setModeOptions(parameterKeys[parameter.selectedItemPosition.coerceIn(parameterKeys.indices)])
+            dialog.getButton(-1).setOnClickListener {
+                fun number(edit: EditText): Double? = edit.text.toString().trim().replace(',', '.').toDoubleOrNull()
+                val key = parameterKeys[parameter.selectedItemPosition.coerceIn(parameterKeys.indices)]
                 try {
-                    when(m){
-                        0->{val a=d(raw1);val b=d(ref1);val c=d(raw2);val e=d(ref2);if(a==null||b==null||c==null||e==null||a==c)throw IllegalArgumentException("Isi dua pasangan nilai yang berbeda."); if(key=="pH" && (b !in 0.0..14.0 || e !in 0.0..14.0))throw IllegalArgumentException("Nilai referensi pH wajib 0–14."); db.saveCalibration(key,a,b,c,e,"linear-two-point",note.text.toString())}
-                        1->{if(key!="pH")throw IllegalArgumentException("Model buffer khusus parameter pH.");val a=d(raw1)?:throw IllegalArgumentException("Isi pembacaan sensor buffer pH 4.");val c=d(raw2)?:throw IllegalArgumentException("Isi pembacaan sensor buffer kedua.");val high=d(ref2)?:7.0;db.savePhBufferCalibration(a,c,high)}
-                        2->{if(key!="Kelembapan")throw IllegalArgumentException("Model PWP–FC khusus parameter kelembapan.");val a=d(raw1)?:throw IllegalArgumentException("Isi pembacaan sensor pada PWP.");val c=d(raw2)?:throw IllegalArgumentException("Isi pembacaan sensor pada FC.");db.savePwpFcCalibration(a,c)}
-                        else->{val tr=parseCalibrationPairs(train.text.toString());val va=parseCalibrationPairs(validation.text.toString());db.saveRegressionCalibration(key,tr,va)}
+                    when (selectedModeId()) {
+                        0 -> {
+                            val x1 = number(raw1) ?: throw IllegalArgumentException("Isi nilai sensor titik 1.")
+                            val y1 = number(ref1) ?: throw IllegalArgumentException("Isi nilai referensi titik 1.")
+                            val x2 = number(raw2) ?: throw IllegalArgumentException("Isi nilai sensor titik 2.")
+                            val y2 = number(ref2) ?: throw IllegalArgumentException("Isi nilai referensi titik 2.")
+                            require(x1 != x2) { "Nilai sensor titik 1 dan 2 harus berbeda." }
+                            if (key == "pH") require(y1 in 0.0..14.0 && y2 in 0.0..14.0) { "Nilai referensi pH wajib berada pada 0–14." }
+                            db.saveCalibration(key, x1, y1, x2, y2, "linear-two-point", note.text.toString())
+                        }
+                        1 -> {
+                            val sensor4 = number(phRaw4) ?: throw IllegalArgumentException("Isi pembacaan sensor pada buffer pH 4,00.")
+                            val sensorHigh = number(phRawHigh) ?: throw IllegalArgumentException("Isi pembacaan sensor pada buffer kedua.")
+                            val refHigh = number(phRefHigh) ?: throw IllegalArgumentException("Isi nilai buffer kedua: 6,86 atau 7,00.")
+                            require(refHigh in 6.86..7.0) { "Buffer kedua harus 6,86 atau 7,00." }
+                            db.savePhBufferCalibration(sensor4, sensorHigh, refHigh)
+                        }
+                        2 -> {
+                            val rawPwp = number(pwpRaw) ?: throw IllegalArgumentException("Isi pembacaan sensor pada PWP.")
+                            val rawFc = number(fcRaw) ?: throw IllegalArgumentException("Isi pembacaan sensor pada FC.")
+                            require(rawPwp != rawFc) { "Nilai sensor pada PWP dan FC harus berbeda." }
+                            require(rawPwp in 0.0..100.0 && rawFc in 0.0..100.0) { "Nilai kelembapan mentah harus 0–100%." }
+                            db.savePwpFcCalibration(rawPwp, rawFc)
+                        }
+                        3 -> {
+                            val tr = parseCalibrationPairs(train.text.toString())
+                            val va = parseCalibrationPairs(validation.text.toString())
+                            db.saveRegressionCalibration(key, tr, va)
+                        }
                     }
-                    toast("Model kalibrasi $key tersimpan di SQLite. Data pengukuran lama tidak diubah.");dialog.dismiss();render()
-                }catch(ex:Exception){toast(ex.message?:"Kalibrasi gagal disimpan.")}
+                    toast("Kalibrasi $key tersimpan. Nilai USB dan input manual akan dikoreksi otomatis.")
+                    dialog.dismiss()
+                    render()
+                } catch (ex: Exception) {
+                    toast(ex.message ?: "Kalibrasi gagal disimpan.")
+                }
             }
         }
         dialog.show()
@@ -1062,7 +1619,7 @@ class MainActivity : AppCompatActivity() {
             mainHandler.post {
                 if (!destroyed) {
                     toast("Soil Meter CH34x terhubung · 9600 8-N-1. Pembacaan vendor dimulai.")
-                    if (screen == Screen.SENSOR || screen == Screen.MEASURE) render()
+                    if (screen in listOf(Screen.SENSOR, Screen.MEASURE, Screen.HOME)) render()
                 }
             }
             startUsbReading(port)
@@ -1106,11 +1663,12 @@ class MainActivity : AppCompatActivity() {
     private fun disconnectUsb() {
         reading.set(false)
         usbConnected = false
+        lastSensorReceivedAtElapsed = 0L
         val p = usbPort; val c = usbConnection
         usbPort = null; usbConnection = null; activeUsbDeviceId = null; pendingUsbDevice = null
         try { p?.close() } catch (_: Exception) {}
         try { c?.close() } catch (_: Exception) {}
-        if (!destroyed) mainHandler.post { if (screen == Screen.SENSOR || screen == Screen.MEASURE) render() }
+        if (!destroyed) mainHandler.post { if (screen in listOf(Screen.SENSOR, Screen.MEASURE, Screen.HOME)) render() }
     }
 
     private fun usbDeviceFromIntent(intent: Intent): UsbDevice? = try {
@@ -1258,7 +1816,7 @@ class MainActivity : AppCompatActivity() {
     private fun toast(message: String) = mainHandler.post { if (!destroyed) Toast.makeText(this, message, Toast.LENGTH_LONG).show() }
 
     override fun onDestroy() {
-        destroyed = true; disconnectUsb()
+        destroyed = true; mainHandler.removeCallbacks(homeRefreshTick); disconnectUsb()
         try { unregisterReceiver(usbPermissionReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(usbEventReceiver) } catch (_: Exception) {}
         usbOpenExecutor.shutdownNow(); usbReadExecutor.shutdownNow(); usbWriteExecutor.shutdownNow()

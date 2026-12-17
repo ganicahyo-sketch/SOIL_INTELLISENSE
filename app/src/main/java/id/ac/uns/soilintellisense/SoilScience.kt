@@ -1,7 +1,6 @@
 package id.ac.uns.soilintellisense
 
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -251,21 +250,20 @@ object SoilScience {
         return Recommendation(ageLabel,source,method,schedule,freq,adjusted,lime.kgPerTree,note,original,correctedEvents,listOf(fN,fP,fK),npk,lime,nTarget,pTarget,kTarget,sopDolomite,warnings)
     }
 
+    /** Strict form: null means no correction was applied (missing/disabled/out-of-domain/invalid result). */
+    fun applyCalibrationStrict(cal: CalibrationRecord?, raw: Double, parameter: String): Double? {
+        val spec = cal?.let {
+            CalibrationTransformSpec(it.enabled, it.modelType, it.rawLow, it.valueHigh, it.rawHigh,
+                it.slope, it.intercept, it.minX, it.maxX)
+        }
+        val outcome = SensorCalibrationMath.apply(parameter, raw, spec)
+        return outcome.value.takeIf { outcome.applied }
+    }
+
+    /** Compatibility form for the manual-entry flow: keep raw value if correction is not applicable. */
     fun applyCalibration(cal: CalibrationRecord?, raw: Double, parameter: String): Double? {
-        if (cal == null || !cal.enabled || !raw.isFinite()) return raw
-        if (raw < cal.minX || raw > cal.maxX) return raw
-        val span = cal.rawHigh - cal.rawLow
-        if (abs(span) < 1e-12) return null
-        val result = when (cal.modelType) {
-            "pwp-fc" -> (raw-cal.rawLow)*100.0/span
-            "ph-buffer" -> 4.0 + (raw-cal.rawLow)*(cal.valueHigh-4.0)/span
-            else -> cal.intercept + cal.slope*raw
-        }
-        val limits = when(parameter) {
-            "Kelembapan" -> 0.0..100.0; "Suhu" -> -40.0..80.0; "EC_µS/cm" -> 0.0..20000.0; "EC_dS/m" -> 0.0..20.0
-            "pH" -> 0.0..14.0; "N", "P", "K", "Fertility" -> 0.0..100000.0; else -> Double.NEGATIVE_INFINITY..Double.POSITIVE_INFINITY
-        }
-        return if (result.isFinite() && result in limits) result else raw
+        val corrected = applyCalibrationStrict(cal, raw, parameter)
+        return corrected ?: raw
     }
 
     fun fmt(value: Double?, digits: Int = 1): String {

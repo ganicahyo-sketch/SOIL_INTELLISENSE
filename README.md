@@ -1,4 +1,4 @@
-# Soil-IntelliSense Android v1.4.4 — Full Native Android
+# Soil-IntelliSense Android v1.4.7 — Full Native Android
 
 **Release ini adalah aplikasi Android native murni.** Seluruh layar aplikasi dirender oleh Kotlin Android Views di `MainActivity`; tidak ada PWA, browser app, WebView, service worker, frontend web, server lokal, atau folder gateway dalam paket ini.
 
@@ -8,6 +8,7 @@ Tampilan mengikuti referensi UI Android yang diberikan: identitas hijau pertania
 
 Menu drawer membuka layar Android native:
 - Beranda
+- Pengukuran
 - Analisis & Pupuk
 - Perbandingan / Grafik
 - Laporan
@@ -15,13 +16,15 @@ Menu drawer membuka layar Android native:
 - Pengaturan dan kalibrasi
 - Tentang Aplikasi dan Bantuan
 
-Layar detail rekomendasi, formulir lahan, pengukuran, dialog kalibrasi, riwayat, serta ekspor laporan juga berjalan di Android native.
+Layar detail rekomendasi, formulir lahan, pengukuran, dialog kalibrasi, riwayat, serta ekspor laporan juga berjalan di Android native. Navigasi bawah tetap tersedia pada Pantau, Lahan, Ukur, Riwayat, dan Grafik/Perbandingan.
 
 ## Arsitektur
 
 - Kotlin + AndroidX AppCompat / Material Components.
 - SQLite (`SQLiteOpenHelper`, schema v5) menyimpan profil lahan, pengukuran, kalibrasi, pengaturan, serta database referensi komoditas/SOP/rentang/model. Migrasi v5 mengisi ulang referensi tanpa menghapus data operasional (lahan, pengukuran, dan kalibrasi).
 - USB Host + `usb-serial-for-android` untuk deteksi, izin, registrasi, polling dan pembacaan meter USB Soil Meter 8-in-1.
+- Halaman Pantau v1.4.7 memprioritaskan frame USB aktual yang segar dan menampilkan suhu tanah, kelembapan, serta fertility meter; halaman Ukur menampilkan delapan parameter USB secara langsung (N, P, K, pH, EC, suhu, kelembapan/AWC, fertility meter), diperbarui setiap respons serial; rekaman disimpan otomatis satu kali per menit saat lahan aktif dipilih.
+- Form kalibrasi v1.4.7 bersifat kontekstual: hanya kolom sesuai model yang dipilih ditampilkan (linear dua titik, buffer pH, PWP–FC, atau regresi+validasi).
 - Parsing protokol vendor dipisahkan di `SoilMeter8In1Protocol.kt`.
 - Logika interpretasi agronomi berada di `SoilScience.kt`.
 - Tidak meminta izin Internet dan tidak mengandalkan cloud, IndexedDB, localStorage, atau browser runtime.
@@ -42,18 +45,23 @@ Data lahan, pengukuran, raw frame, dan titik kalibrasi disimpan pada SQLite loka
 
 1. Buka proyek ini di Android Studio, atau unggah seluruh isi folder proyek ke repository GitHub.
 2. Pastikan JDK 17 dan Android SDK platform/build-tools 35 tersedia.
-3. Jalankan `python3 tools/preflight.py`, `python3 tools/test_agronomy.py`, dan `bash tools/test_soil_meter_protocol.sh`.
-4. Build dengan `gradle :app:assembleDebug`, atau jalankan workflow **Build Soil-IntelliSense Android v1.4.4 (Full Native USB)** melalui GitHub Actions.
-5. Artifact APK bernama `Soil-IntelliSense Android v1.4.4.apk`.
+3. Jalankan `python3 tools/preflight.py`, `python3 tools/test_agronomy.py`, `bash tools/test_soil_meter_protocol.sh`, dan `bash tools/test_sensor_calibration_math.sh`.
+4. Build dengan `gradle :app:assembleDebug`, atau jalankan workflow **Build Soil-IntelliSense Android v1.4.7 (Full Native USB)** melalui GitHub Actions.
+5. Artifact APK bernama `Soil-IntelliSense Android v1.4.7.apk`.
 
 ## Identitas paket
 
 - Display name: `Soil-IntelliSense`
 - Application ID / namespace: `id.ac.uns.soilintellisense`
-- Version: `1.4.4` (versionCode 149)
+- Version: `1.4.7` (versionCode 152)
 
 Application ID tetap sama dengan native v1.4.2 agar instalasi Soil-IntelliSense yang sudah menggunakan ID tersebut dapat diperbarui. Instalasi dari paket lama dengan application ID berbeda harus diperlakukan sebagai migrasi aplikasi dan datanya tidak otomatis terbaca.
 
 ## Batas pengujian
 
 Source statis dan uji decoder mandiri dapat dijalankan lewat perintah di atas. Build APK dan pengujian koneksi pada perangkat fisik memerlukan Android SDK, HP Android, kabel OTG, dan sensor USB yang sebenarnya. Decoder belum boleh dianggap tervalidasi secara hardware sampai pengukuran dibandingkan langsung dengan APK vendor pada sensor yang sama.
+
+
+## Kalibrasi sensor dan riwayat v1.4.7
+
+Setiap frame USB dikoreksi lebih dahulu melalui mesin kalibrasi yang sama untuk tampilan Pantau, Ukur, diagnostik, serta penyimpanan SQLite. Koreksi hanya berlaku di dalam rentang data kalibrasi dan ketika hasil masih berada pada batas fisik parameter; nilai di luar domain tidak diekstrapolasi dan ditandai sebagai nilai mentah. `raw_sensor_json` tetap menyimpan respons mentah, sedangkan `calibration_applied` mencatat field yang benar-benar dikoreksi. Riwayat menampilkan suhu tanah, kelembapan, dan indeks Fertility meter.

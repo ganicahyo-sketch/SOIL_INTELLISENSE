@@ -1,9 +1,17 @@
-Compile error fixes for workflow run 50113613609
+Soil-IntelliSense Android v1.4.7 — calibration/history validation
 
-PASS - warnings list now iterates named variable `w` with explicit `warning`
-PASS - crop spinner parses age independently of callback-local function
-PASS - database reference accessors use internal visibility for internal model types
-PASS - source preflight 51/51
-PASS - agronomy tests 18/18
-PASS - USB 8-in-1 protocol test
-NOT RUN - full Android Gradle APK build (Gradle/Android SDK unavailable in local environment)
+PASS - USB live frames are decoded into eight values and routed through shared SensorCalibrationMath.
+PASS - Calibrated values drive the live Ukur display, Pantau dashboard and SQLite reading columns.
+PASS - Per-parameter correction requires an enabled calibration, an input inside the calibration domain, and a physically valid corrected result.
+PASS - Values outside calibration domains are retained as raw, clearly marked as not calibrated; no silent extrapolation.
+PASS - USB EC calibration accepts either µS/cm or dS/m, with conversion to/from the meter's µS/cm unit.
+PASS - raw_sensor_json retains raw vendor frame values; calibration_applied records exactly the fields corrected.
+PASS - History cards show soil temperature, soil moisture and Fertility meter index together with N/P/K, pH and EC.
+PASS - Saved-measurement summary also shows temperature, moisture and fertility.
+PASS - Existing SQLite columns already support temperature, moisture, fertility and calibration metadata; no DB migration or data deletion required.
+
+Static source preflight: 67 checks and 6 XML files passed.
+Agronomy tests: 18 assertions passed.
+USB protocol tests: passed.
+Calibration math tests: 10 assertions passed.
+Android Gradle/APK compilation and physical USB OTG validation were not performed in this environment.

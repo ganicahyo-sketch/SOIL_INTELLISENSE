@@ -1,4 +1,19 @@
-Offline agronomy unit/source tests
-Command: python3 tools/test_agronomy.py
-Result: PASS — all 18/18 assertions.
-The assertions cover N-available to estimated total-N conversion, 30% sensor dose reduction cap, NPK substitution limiting nutrient and nonnegative residuals, fertilizer product fractions, piringan dolomite math, ideal population conversion, PWP-FC normalization, non-invention of coffee AWC thresholds, calibration storage/validation metrics, pH and EC ranges, crop/SOP data coverage, oil-palm mineral/peat TM tables and TBM event schedule.
+PASS  N available/0.063 conversion yields 0.2% estimated total-N
+PASS  sensor dose factor is 1 at critical
+PASS  sensor dose factor reduces above critical
+PASS  sensor dose reduction never exceeds 30 percent
+PASS  NPK compound simulation chooses limiting nutrient
+PASS  single fertilizer residuals remain nonnegative
+PASS  product nutrient fractions exist in source DB
+PASS  dolomite uses palm-circle geometry and soil mass
+PASS  dolomite hectare rate uses ideal population
+PASS  dolomite calculation is restricted to pH below target
+PASS  PWP-FC normalization maps FC to 100% AWC
+PASS  coffee has no fabricated AWC trigger
+PASS  PWP-FC and independent regression calibration stored
+PASS  pH boundaries and 0..14 limit included
+PASS  EC fixed classes include five cut points
+PASS  all crop profiles and major SOP products exist
+PASS  TM mineral and peat tables both exist
+PASS  TBM has schedule for 1,3,5,8,12,16,20,24,28,32,36 months
+AGRONOMY TESTS PASSED: 18 numerical and source assertions
