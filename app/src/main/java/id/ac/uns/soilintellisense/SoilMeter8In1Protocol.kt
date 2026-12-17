@@ -76,21 +76,41 @@ object SoilMeter8In1Protocol {
     }
 }
 
-/** Accumulates fragmented USB-serial reads into the vendor's fixed 19-byte response payload. */
+/**
+ * Accumulates fragmented USB reads and re-synchronizes after noise/partial transfers.
+ * Vendor responses are fixed 19-byte payloads without a validated magic header.
+ * Alignment is therefore checked using the two stable physical fields at [3..6]
+ * (moisture 0..100% and soil temperature 0..85 C), not invented register addresses.
+ */
 class SoilMeter8In1FrameAccumulator {
-    private val pending = ArrayList<Byte>(SoilMeter8In1Protocol.RESPONSE_SIZE * 3)
+    private val pending = ArrayList<Byte>(SoilMeter8In1Protocol.RESPONSE_SIZE * 4)
+    private var dropped = 0L
+    private var rejectedCandidates = 0L
 
     fun append(source: ByteArray, count: Int): List<ByteArray> {
         val frames = ArrayList<ByteArray>()
         for (i in 0 until count.coerceIn(0, source.size)) pending.add(source[i])
+
         while (pending.size >= SoilMeter8In1Protocol.RESPONSE_SIZE) {
             val frame = ByteArray(SoilMeter8In1Protocol.RESPONSE_SIZE) { pending[it] }
-            frames.add(frame)
-            pending.subList(0, SoilMeter8In1Protocol.RESPONSE_SIZE).clear()
+            val sample = SoilMeter8In1Protocol.parseResponse(frame)
+            val aligned = sample != null && sample.moisturePercent in 0.0..100.0 && sample.temperatureC in 0.0..85.0
+            if (aligned) {
+                frames.add(frame)
+                pending.subList(0, SoilMeter8In1Protocol.RESPONSE_SIZE).clear()
+            } else {
+                // The vendor protocol has no confirmed 3-byte response magic.
+                // Shift one byte and retry, so a partial/extra USB packet won't desynchronize all reads.
+                pending.removeAt(0)
+                dropped++
+                rejectedCandidates++
+            }
         }
         return frames
     }
 
-    fun reset() = pending.clear()
+    fun reset() { pending.clear(); dropped = 0L; rejectedCandidates = 0L }
     fun bufferedBytes(): Int = pending.size
+    fun droppedBytes(): Long = dropped
+    fun rejectedCandidates(): Long = rejectedCandidates
 }

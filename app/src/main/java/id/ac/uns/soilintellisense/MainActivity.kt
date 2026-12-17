@@ -23,10 +23,6 @@ import android.widget.*
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
-import com.hoho.android.usbserial.driver.Ch34xSerialDriver
-import com.hoho.android.usbserial.driver.ProbeTable
-import com.hoho.android.usbserial.driver.UsbSerialPort
-import com.hoho.android.usbserial.driver.UsbSerialProber
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -50,18 +46,33 @@ class MainActivity : AppCompatActivity() {
     private val usbReadExecutor = Executors.newSingleThreadExecutor()
     private val usbWriteExecutor = Executors.newSingleThreadExecutor()
     private val reading = AtomicBoolean(false)
-    @Volatile private var usbPort: UsbSerialPort? = null
-    @Volatile private var usbConnection: android.hardware.usb.UsbDeviceConnection? = null
+    @Volatile private var usbSession: WchCh34xUsbSession? = null
     @Volatile private var activeUsbDeviceId: Int? = null
     @Volatile private var pendingUsbDevice: UsbDevice? = null
-    @Volatile private var usbConnected = false
-    private var usbBaud = 9600 // Vendor APK default: 9600 baud; native serial line uses 8-N-1.
+    @Volatile private var usbConnected = false // true only after WCH interface is claimed and initialized
+    private val usbOpening = AtomicBoolean(false)
+    @Volatile private var usbStateMessage = "Belum ada perangkat USB yang terdeteksi."
+    @Volatile private var usbDeviceInfo = ""
+    @Volatile private var usbLastError = ""
+    @Volatile private var usbTxPackets = 0L
+    @Volatile private var usbTxBytes = 0L
+    @Volatile private var usbRxReads = 0L
+    @Volatile private var usbRxBytes = 0L
+    @Volatile private var usbValidFrames = 0L
+    @Volatile private var usbLastRxElapsed = 0L
+    @Volatile private var usbLastTxElapsed = 0L
+    @Volatile private var usbLastRxHex = "-"
+    @Volatile private var usbBufferedBytes = 0
+    @Volatile private var usbDroppedBytes = 0L
     private var rawHex = "Belum ada frame dari USB Soil Meter 8-in-1."
     @Volatile private var lastSensorSample: SoilMeter8In1Protocol.Sample? = null
     @Volatile private var lastSensorStoredElapsed = 0L
     private var sensorLiveLabel: TextView? = null
+    private var sensorUsbStatusLabel: TextView? = null
+    private var sensorUsbDiagnosticsLabel: TextView? = null
     private var measureUsbStatusLabel: TextView? = null
     private var measureUsbHintLabel: TextView? = null
+    private var measureUsbDiagnosticsLabel: TextView? = null
     private val measureUsbValueLabels = linkedMapOf<String, TextView>()
     private val homeSummaryValueLabels = linkedMapOf<String, TextView>()
     private val homeSummaryStatusLabels = linkedMapOf<String, TextView>()
@@ -93,20 +104,46 @@ class MainActivity : AppCompatActivity() {
         private const val BORDER = 0xFFE2EAE3.toInt()
     }
 
+    private val usbPermissionTimeout = Runnable {
+        val waiting = pendingUsbDevice
+        if (waiting != null && !usbConnected && !usbOpening.get()) {
+            pendingUsbDevice = null
+            setUsbError("Android belum mengirim hasil izin USB dalam 30 detik. Tekan Hubungkan USB OTG untuk meminta izin dan mencoba ulang.")
+        }
+    }
+
+    private fun scheduleInitialUsbDiscovery(attempt: Int = 0) {
+        if (attempt > 4) return
+        mainHandler.postDelayed({
+            if (destroyed || usbConnected || usbOpening.get() || pendingUsbDevice != null) return@postDelayed
+            val detected = supportedSoilMeterDevices().firstOrNull()
+            if (detected != null) {
+                setUsbState("Sensor sudah terpasang · VID %04X / PID %04X · mencoba koneksi otomatis…".format(Locale.US, detected.vendorId, detected.productId))
+                requestUsbConnection(detected)
+            } else {
+                scheduleInitialUsbDiscovery(attempt + 1)
+            }
+        }, if (attempt == 0) 900L else 1_250L)
+    }
+
     private val usbPermissionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action != ACTION_USB_PERMISSION) return
+            mainHandler.removeCallbacks(usbPermissionTimeout)
             val device = usbDeviceFromIntent(intent) ?: pendingUsbDevice
             val expected = pendingUsbDevice
             if (device == null || expected == null || device.deviceId != expected.deviceId) {
                 pendingUsbDevice = null
+                setUsbError("Respons izin USB tidak cocok dengan perangkat yang sedang diminta. Tekan Hubungkan USB OTG untuk mencoba ulang.")
                 toast("Respons izin USB tidak cocok. Sambungkan ulang sensor.")
                 return
             }
             if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
-                usbOpenExecutor.execute { openUsbDevice(device) }
+                setUsbState("Izin Android diberikan · membuka interface CH34x…")
+                if (usbOpening.compareAndSet(false, true)) usbOpenExecutor.execute { openUsbDevice(device) }
             } else {
                 pendingUsbDevice = null
+                setUsbError("Izin akses USB ditolak oleh Android.")
                 toast("Izin akses USB ditolak.")
             }
         }
@@ -118,12 +155,16 @@ class MainActivity : AppCompatActivity() {
             when (intent.action) {
                 UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
                     if (device != null && isSupportedSoilMeter(device)) {
+                        setUsbState("Perangkat terdeteksi · VID %04X / PID %04X · meminta izin Android…".format(Locale.US, device.vendorId, device.productId))
                         toast("Soil Meter 8-in-1 terdeteksi. Meminta izin USB Android…")
                         mainHandler.postDelayed({ if (!destroyed && !usbConnected) requestUsbConnection(device) }, 350)
-                    } else toast("Perangkat USB terpasang, tetapi bukan CH34x Soil Meter yang didukung.")
+                    } else {
+                        setUsbError("Perangkat USB terpasang tetapi VID/PID tidak termasuk Soil Meter 8-in-1 yang dikenali.")
+                        toast("Perangkat USB terpasang, tetapi bukan CH34x Soil Meter yang didukung.")
+                    }
                 }
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
-                    if (device != null && activeUsbDeviceId == device.deviceId) {
+                    if (device != null && (activeUsbDeviceId == device.deviceId || pendingUsbDevice?.deviceId == device.deviceId)) {
                         disconnectUsb()
                         toast("Sensor USB dilepas.")
                     }
@@ -158,8 +199,14 @@ class MainActivity : AppCompatActivity() {
         if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
             val attached = usbDeviceFromIntent(intent)
             if (attached != null && isSupportedSoilMeter(attached)) {
+                setUsbState("Perangkat terdeteksi saat aplikasi dibuka · memulai koneksi…")
                 mainHandler.postDelayed({ if (!destroyed && !usbConnected) requestUsbConnection(attached) }, 700)
+            } else {
+                scheduleInitialUsbDiscovery()
             }
+        } else {
+            // Some OTG adapters enumerate slightly after Activity creation; retry cold-start scan.
+            scheduleInitialUsbDiscovery()
         }
     }
 
@@ -170,7 +217,10 @@ class MainActivity : AppCompatActivity() {
         setIntent(intent)
         if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
             val device = usbDeviceFromIntent(intent)
-            if (device != null && isSupportedSoilMeter(device) && !usbConnected) requestUsbConnection(device)
+            if (device != null && isSupportedSoilMeter(device) && !usbConnected) {
+                setUsbState("Perangkat terdeteksi melalui Android USB Host · memulai koneksi…")
+                requestUsbConnection(device)
+            }
         }
     }
 
@@ -205,7 +255,7 @@ class MainActivity : AppCompatActivity() {
         splash.addView(label("Soil Intelligence", 17f, 0xFFE5F5E9.toInt(), false).apply { gravity = Gravity.CENTER })
         val gap = View(this); splash.addView(gap, LinearLayout.LayoutParams(1, dp(170)))
         splash.addView(label("Tanah Sehat,\nPanen Meningkat", 20f, 0xFFFFFFFF.toInt(), true).apply { gravity = Gravity.CENTER })
-        splash.addView(label("v1.4.7 · Native Android", 12f, 0xFFDCECE2.toInt(), false).apply {
+        splash.addView(label("v1.4.8 · Native Android", 12f, 0xFFDCECE2.toInt(), false).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(42), 0, 0)
         })
@@ -587,11 +637,10 @@ class MainActivity : AppCompatActivity() {
 
         val connection = card()
         connection.addView(label("Koneksi Soil Meter 8-in-1", 16f, TEXT, true))
-        measureUsbStatusLabel = label(
-            if (usbConnected && lastSensorSample != null) "● USB terhubung · menerima data" else if (usbConnected) "● USB terhubung · menunggu data sensor" else "● USB belum terhubung",
-            13f, if (usbConnected) GREEN else 0xFFB36A17.toInt(), true
-        )
+        measureUsbStatusLabel = label(usbStateMessage, 13f, if (usbConnected) GREEN else 0xFFB36A17.toInt(), true)
         connection.addView(measureUsbStatusLabel)
+        measureUsbDiagnosticsLabel = label(usbDiagnosticsText(), 10f, MUTED, false)
+        connection.addView(measureUsbDiagnosticsLabel)
         connection.addView(label(if (farm == null) "Pilih atau buat lahan aktif agar hasil USB dapat disimpan otomatis." else "Lahan aktif: ${farm.name}", 12f, MUTED, false))
         val usbActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val connectButton = actionButton(if (usbConnected) "Putuskan USB" else "Hubungkan USB OTG") {
@@ -675,15 +724,17 @@ class MainActivity : AppCompatActivity() {
             body.addView(saved)
         }
 
-        lastSensorSample?.let { updateMeasureLiveValues(it) } ?: updateMeasureLiveValues(null)
+        val liveSample = currentLiveSample()
+        updateMeasureLiveValues(liveSample)
     }
 
     private fun updateMeasureLiveValues(sample: SoilMeter8In1Protocol.Sample?) {
         if (sample == null) {
             measureUsbValueLabels.values.forEach { it.text = "—" }
-            measureUsbStatusLabel?.text = if (usbConnected) "● USB terhubung · menunggu respons data" else "● USB belum terhubung"
+            measureUsbStatusLabel?.text = usbStateMessage
             measureUsbStatusLabel?.setTextColor(if (usbConnected) GREEN else 0xFFB36A17.toInt())
-            measureUsbHintLabel?.text = "Belum ada frame 19-byte yang berhasil dibaca. Status koneksi USB saja belum membuktikan sensor sudah mengirim data."
+            measureUsbHintLabel?.text = if (usbConnected) "Port USB aktif, tetapi belum ada frame data yang valid. Lihat TX/RX dan diagnostik di atas untuk mengetahui apakah sensor membalas perintah polling." else "Belum ada data sensor live. Nilai tersimpan terakhir, bila ada, ditampilkan pada kartu terpisah di bawah."
+            measureUsbDiagnosticsLabel?.text = usbDiagnosticsText()
             return
         }
         val value = calibratedSample(sample)
@@ -701,9 +752,9 @@ class MainActivity : AppCompatActivity() {
         val age = if (lastSensorReceivedAtElapsed > 0L) ((SystemClock.elapsedRealtime() - lastSensorReceivedAtElapsed) / 1000L).coerceAtLeast(0L) else 0L
         val connectedAndFresh = usbConnected && age <= 5L
         measureUsbStatusLabel?.text = when {
-            !usbConnected -> "● USB terputus · menampilkan sampel terakhir"
-            connectedAndFresh -> "● USB terhubung · data otomatis masuk"
-            else -> "● USB terhubung · menunggu frame berikutnya"
+            !usbConnected -> "● USB terputus · sampel live tidak aktif"
+            connectedAndFresh -> "● Data sensor live diterima · parameter dikalibrasi sebelum ditampilkan"
+            else -> "● Port USB aktif · menunggu frame baru"
         }
         measureUsbStatusLabel?.setTextColor(if (connectedAndFresh) GREEN else 0xFFB36A17.toInt())
         measureUsbHintLabel?.text = if (value.valid) {
@@ -712,6 +763,7 @@ class MainActivity : AppCompatActivity() {
             "DATA TIDAK VALID · ${value.calibrationNote}"
         }
         measureUsbHintLabel?.setTextColor(if (value.valid) MUTED else 0xFFB36A17.toInt())
+        measureUsbDiagnosticsLabel?.text = usbDiagnosticsText()
     }
 
     private fun renderAnalysis(body: LinearLayout) {
@@ -798,15 +850,10 @@ class MainActivity : AppCompatActivity() {
         addPageIntro(body, "Sensor & Konektivitas", "USB OTG · Soil Meter 8-in-1 CH34x · protokol pembacaan dari Soil Detector 1.0.2-2.")
         val sensor = card()
         sensor.addView(label("🔌  USB Soil Meter 8-in-1", 17f, TEXT, true))
-        val hasRecentFrame = lastSensorSample != null && lastSensorReceivedAtElapsed > 0L && SystemClock.elapsedRealtime() - lastSensorReceivedAtElapsed <= 5_000L
-        val usbStatusText = when {
-            usbConnected && hasRecentFrame -> "● Terhubung · data sensor diterima"
-            usbConnected -> "● Terhubung · menunggu respons sensor"
-            supportedSoilMeterDevices().isEmpty() -> "● Belum terdeteksi"
-            else -> "● Perangkat terdeteksi · belum terhubung"
-        }
-        sensor.addView(label(usbStatusText, 13f, if (usbConnected && hasRecentFrame) GREEN else 0xFFB36A17.toInt(), true))
-        sensor.addView(label("Driver CH340/CH341 · VID 0x1A86 · 9600 baud · 8 data bit · tanpa parity · 1 stop bit", 11f, MUTED, false))
+        val hasRecentFrame = currentLiveSample() != null
+        sensorUsbStatusLabel = label(usbStateMessage, 13f, if (hasRecentFrame) GREEN else 0xFFB36A17.toInt(), true)
+        sensor.addView(sensorUsbStatusLabel)
+        sensor.addView(label("WCH CH34x native bulk USB · 9600 baud · 8 data bit · tanpa parity · 1 stop bit", 11f, MUTED, false))
         val devices = supportedSoilMeterDevices()
         if (devices.isEmpty()) {
             sensor.addView(label("Belum ada perangkat yang kompatibel. Sambungkan meter melalui kabel USB OTG; Android akan meminta izin akses saat perangkat ditemukan.", 12f, MUTED, false))
@@ -817,15 +864,22 @@ class MainActivity : AppCompatActivity() {
                 sensor.addView(label("${index + 1}. $product · VID %04X / PID %s · ${device.interfaceCount} interface".format(Locale.US, device.vendorId, pid), 12f, TEXT, true))
             }
         }
-        sensor.addView(actionButton(if (usbConnected) "Putuskan Sensor USB" else "Hubungkan / Register Sensor USB") {
+        sensor.addView(actionButton(if (usbConnected) "Putuskan Sensor USB" else "Hubungkan Sensor USB") {
             if (usbConnected) disconnectUsb() else requestUsbConnection()
         })
-        sensor.addView(actionButton("Pindai Ulang Perangkat USB") { render() })
+        sensor.addView(actionButton("Pindai Ulang Perangkat USB") {
+            val found = supportedSoilMeterDevices()
+            if (found.isEmpty()) setUsbState("Belum terdeteksi perangkat dengan VID/PID Soil Meter 8-in-1.")
+            else setUsbState("Ditemukan ${found.size} perangkat USB: " + found.joinToString { "%04X:%04X".format(Locale.US, it.vendorId, it.productId) })
+            render()
+        })
+        sensorUsbDiagnosticsLabel = label(usbDiagnosticsText(), 10f, MUTED, false)
+        sensor.addView(sensorUsbDiagnosticsLabel)
         body.addView(sensor)
 
         val live = card()
         live.addView(label("Pembacaan Sensor Langsung", 15f, TEXT, true))
-        sensorLiveLabel = label(sensorSampleSummary(lastSensorSample), 13f, TEXT, false)
+        sensorLiveLabel = label(sensorSampleSummary(currentLiveSample()), 13f, TEXT, false)
         live.addView(sensorLiveLabel)
         body.addView(live)
 
@@ -968,12 +1022,14 @@ class MainActivity : AppCompatActivity() {
         val calibrated = calibratedSample(sample)
         val validMessage = if (calibrated.valid) "Frame valid · 8 field terbaca" else "Frame diterima tetapi hasil tidak valid · ${calibrated.calibrationNote}"
         rawHex = "$validMessage\n${sample.rawFrameHex}"
+        usbStateMessage = if (calibrated.valid) "DATA LIVE · 8 parameter diterima dan nilai kalibrasi diterapkan sesuai parameter yang aktif." else "Frame diterima tetapi data tidak valid · ${calibrated.calibrationNote}"
         if (calibrated.valid) persistUsbSample(sample, force = false)
         mainHandler.post {
             if (destroyed) return@post
             sensorLiveLabel?.text = sensorSampleSummary(sample)
             if (screen == Screen.SENSOR && ::rawDataLabel.isInitialized) rawDataLabel.text = rawHex
             if (screen == Screen.MEASURE) updateMeasureLiveValues(sample)
+            publishUsbDiagnostics()
             if (screen == Screen.HOME) refreshHomeDashboard()
         }
     }
@@ -1132,7 +1188,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderAbout(body: LinearLayout) {
         addPageIntro(body, "Tentang Soil-IntelliSense", "Soil Intelligence")
-        val c = card(); c.addView(label("Soil-IntelliSense Native Android v1.4.7", 18f, GREEN, true)); c.addView(label("Aplikasi pemantauan kondisi tanah, interpretasi kesuburan, rekomendasi pemupukan, dan pencatatan pengukuran.", 13f, TEXT, false)); c.addView(label("Dibangun untuk mendukung pengamatan lapangan dan penyimpanan data lokal.", 12f, MUTED, false)); body.addView(c)
+        val c = card(); c.addView(label("Soil-IntelliSense Native Android v1.4.8", 18f, GREEN, true)); c.addView(label("Aplikasi pemantauan kondisi tanah, interpretasi kesuburan, rekomendasi pemupukan, dan pencatatan pengukuran.", 13f, TEXT, false)); c.addView(label("Dibangun untuk mendukung pengamatan lapangan dan penyimpanan data lokal.", 12f, MUTED, false)); body.addView(c)
     }
 
     private fun renderHelp(body: LinearLayout) {
@@ -1157,7 +1213,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(16), dp(20), dp(12), dp(12))
         }
         val top = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(10), dp(8), dp(20)); background = rounded(intArrayOf(0xFF0B8A53.toInt(), 0xFF087348.toInt()), 16) }
-        top.addView(label("❧  Soil-IntelliSense", 21f, 0xFFFFFFFF.toInt(), true)); top.addView(label("Native Android · v1.4.7", 11f, 0xFFDDF2E5.toInt(), false)); panel.addView(top)
+        top.addView(label("❧  Soil-IntelliSense", 21f, 0xFFFFFFFF.toInt(), true)); top.addView(label("Native Android · v1.4.8", 11f, 0xFFDDF2E5.toInt(), false)); panel.addView(top)
         val drawerItems = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val items = listOf(
             "⌂" to ("Beranda" to Screen.HOME), "◎" to ("Pengukuran" to Screen.MEASURE),
@@ -1554,121 +1610,230 @@ class MainActivity : AppCompatActivity() {
         usbManager.deviceList.values.filter { isSupportedSoilMeter(it) }
     } catch (_: Exception) { emptyList() }
 
-    private fun usbDrivers() = findSerialDevices()
-
     private fun requestUsbConnection(preferredDevice: UsbDevice? = null) {
-        if (usbConnected) {
-            toast("Soil Meter sudah terhubung. Putuskan koneksi aktif sebelum memilih perangkat lain.")
+        if (usbConnected || usbOpening.get() || pendingUsbDevice != null) {
+            toast(when {
+                usbConnected -> "Port Soil Meter sudah terbuka."
+                pendingUsbDevice != null -> "Menunggu persetujuan izin USB Android."
+                else -> "Koneksi USB sedang diproses."
+            })
             return
         }
-        val pending = pendingUsbDevice
-        if (pending != null && (preferredDevice == null || pending.deviceId == preferredDevice.deviceId)) {
-            toast("Izin USB untuk perangkat ini sedang diproses.")
+        val devices = supportedSoilMeterDevices()
+        val device = preferredDevice ?: devices.firstOrNull()
+        if (device == null) {
+            setUsbError(if (devices.isEmpty()) "USB belum terdeteksi. Periksa OTG, kabel data, dan daya meter." else "Perangkat USB tidak tersedia.")
+            toast("Soil Meter 8-in-1 belum terdeteksi oleh Android USB Host.")
             return
         }
-        val drivers = findSerialDevices()
-        val driver = if (preferredDevice == null) drivers.firstOrNull()
-            else drivers.firstOrNull { it.device.deviceId == preferredDevice.deviceId }
-        if (driver == null) {
-            val detected = supportedSoilMeterDevices()
-            toast(if (detected.isEmpty()) "Soil Meter CH34x belum terdeteksi. Sambungkan OTG dan aktifkan USB Host." else "Perangkat terdeteksi, tetapi driver CH34x belum dapat membuka interface USB.")
-            return
-        }
-        val device = driver.device
+        usbDeviceInfo = "VID %04X / PID %04X · %d interface".format(Locale.US, device.vendorId, device.productId, device.interfaceCount)
         if (!usbManager.hasPermission(device)) {
             pendingUsbDevice = device
-            val pending = PendingIntent.getBroadcast(this, device.deviceId, Intent(ACTION_USB_PERMISSION).setPackage(packageName),
-                PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0))
-            usbManager.requestPermission(device, pending)
-        } else usbOpenExecutor.execute { openUsbDevice(device) }
-    }
-
-    private fun customUsbProber(): UsbSerialProber {
-        val table = ProbeTable().apply {
-            SoilMeter8In1Protocol.PRODUCT_IDS.forEach { pid ->
-                addProduct(SoilMeter8In1Protocol.VENDOR_ID, pid, Ch34xSerialDriver::class.java)
+            setUsbState("Perangkat terdeteksi ($usbDeviceInfo) · menunggu persetujuan izin Android USB.")
+            val pendingIntent = PendingIntent.getBroadcast(
+                this,
+                device.deviceId,
+                Intent(ACTION_USB_PERMISSION).setPackage(packageName),
+                PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+            )
+            try {
+                usbManager.requestPermission(device, pendingIntent)
+                mainHandler.removeCallbacks(usbPermissionTimeout)
+                mainHandler.postDelayed(usbPermissionTimeout, 30_000L)
+            } catch (e: Exception) {
+                mainHandler.removeCallbacks(usbPermissionTimeout)
+                pendingUsbDevice = null
+                setUsbError("Gagal meminta izin USB: ${e.message ?: "Unknown error"}")
             }
+        } else {
+            setUsbState("Izin USB sudah ada · membuka interface CH34x ($usbDeviceInfo)…")
+            if (usbOpening.compareAndSet(false, true)) usbOpenExecutor.execute { openUsbDevice(device) }
         }
-        return UsbSerialProber(table)
     }
-
-    private fun findSerialDevices() = (
-        UsbSerialProber.getDefaultProber().findAllDrivers(usbManager) +
-            customUsbProber().findAllDrivers(usbManager)
-        ).distinctBy { it.device.deviceId }.filter { isSupportedSoilMeter(it.device) }
 
     private fun openUsbDevice(device: UsbDevice) {
+        var opened: WchCh34xUsbSession? = null
         try {
-            if (!isSupportedSoilMeter(device)) throw IllegalStateException("VID/PID bukan Soil Meter CH34x yang didukung.")
-            val driver = findSerialDevices().firstOrNull { it.device.deviceId == device.deviceId }
-                ?: throw IllegalStateException("Driver CH34x tidak dapat mengenali interface perangkat.")
-            val connection = usbManager.openDevice(device)
-                ?: throw IllegalStateException("Android gagal membuka perangkat. Pastikan izin USB diberikan.")
-            val port = driver.ports.firstOrNull() ?: run { connection.close(); throw IllegalStateException("Endpoint USB serial tidak tersedia.") }
-            try {
-                port.open(connection)
-                // Source vendor defaults to 9600 baud; the line setup used here is 8-N-1.
-                port.setParameters(9600, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
-            } catch (e: Exception) {
-                try { port.close() } catch (_: Exception) {}
-                connection.close()
-                throw e
-            }
-            usbConnection = connection; usbPort = port; activeUsbDeviceId = device.deviceId
-            pendingUsbDevice = null; usbConnected = true; usbBaud = 9600
+            if (destroyed) return
+            if (!isSupportedSoilMeter(device)) throw IllegalStateException("VID/PID bukan Soil Meter CH34x yang dikenali.")
+            if (!usbManager.hasPermission(device)) throw IllegalStateException("Izin USB Android belum diberikan.")
+            usbDeviceInfo = "VID %04X / PID %04X · %d interface".format(Locale.US, device.vendorId, device.productId, device.interfaceCount)
+            setUsbState("Izin diberikan · membuka perangkat dan mencari endpoint Bulk IN/OUT…")
+            opened = WchCh34xUsbSession.open(usbManager, device)
+            if (destroyed) { opened.close(); return }
+
+            // Never carry a sample from the previous USB session into this new connection.
+            lastSensorSample = null
+            lastSensorReceivedAtElapsed = 0L
+            usbTxPackets = 0L; usbTxBytes = 0L; usbRxReads = 0L; usbRxBytes = 0L; usbValidFrames = 0L
+            usbLastRxElapsed = 0L; usbLastTxElapsed = 0L; usbLastRxHex = "-"; usbBufferedBytes = 0; usbDroppedBytes = 0L
+            usbLastError = ""
+            usbDeviceInfo = "$usbDeviceInfo · ${opened.interfaceDescription}"
+            usbSession = opened
+            activeUsbDeviceId = device.deviceId
+            pendingUsbDevice = null
+            usbConnected = true
+            setUsbState("Port CH34x terbuka dan terinisialisasi · mengirim polling vendor 48-byte, 9600 8-N-1.")
             mainHandler.post {
                 if (!destroyed) {
-                    toast("Soil Meter CH34x terhubung · 9600 8-N-1. Pembacaan vendor dimulai.")
+                    toast("Port USB Soil Meter terbuka. Menguji komunikasi sensor…")
                     if (screen in listOf(Screen.SENSOR, Screen.MEASURE, Screen.HOME)) render()
                 }
             }
-            startUsbReading(port)
+            startUsbReading(opened)
         } catch (e: Exception) {
-            mainHandler.post { if (!destroyed) toast("Register/koneksi Soil Meter gagal: ${e.message ?: "I/O error"}") }
-            disconnectUsb()
+            try { opened?.close() } catch (_: Exception) {}
+            pendingUsbDevice = null
+            setUsbError("Gagal membuka/inisialisasi CH34x: ${e.message ?: e.javaClass.simpleName}")
+            mainHandler.post { if (!destroyed) toast("USB terdeteksi, tetapi port serial gagal dibuka: ${e.message ?: "I/O error"}") }
+            disconnectUsb(preserveError = true)
+        } finally {
+            usbOpening.set(false)
         }
     }
 
-    private fun startUsbReading(sessionPort: UsbSerialPort) {
+    private fun startUsbReading(session: WchCh34xUsbSession) {
         if (!reading.compareAndSet(false, true)) return
         usbReadExecutor.execute {
             val accumulator = SoilMeter8In1FrameAccumulator()
-            val buffer = ByteArray(256)
+            val buffer = ByteArray(128) // Mirrors the vendor Android driver's 128-byte ReadData buffer.
             var nextPollAt = 0L
+            var nextUiUpdateAt = 0L
             try {
-                while (reading.get() && usbConnected && usbPort === sessionPort && !destroyed) {
+                while (reading.get() && usbConnected && usbSession === session && !destroyed) {
                     val now = SystemClock.elapsedRealtime()
                     if (now >= nextPollAt) {
-                        // The exact 48-byte request is the vendor APK's recurring one-second poll.
-                        sessionPort.write(SoilMeter8In1Protocol.POLL_COMMAND, 1000)
+                        val sent = session.write(SoilMeter8In1Protocol.POLL_COMMAND, 1000)
+                        usbTxPackets++
+                        usbTxBytes += sent.coerceAtLeast(0).toLong()
+                        usbLastTxElapsed = SystemClock.elapsedRealtime()
+                        if (sent != SoilMeter8In1Protocol.POLL_COMMAND.size) {
+                            usbLastError = "Paket polling tidak terkirim utuh: $sent/${SoilMeter8In1Protocol.POLL_COMMAND.size} byte"
+                            setUsbState("Port terbuka, tetapi TX polling tidak lengkap ($sent/48 byte).")
+                        } else if (usbRxBytes == 0L) {
+                            setUsbState("Perangkat dan port terhubung · TX ${usbTxPackets}×/48 byte · menunggu balasan RX dari meter.")
+                        }
                         nextPollAt = SystemClock.elapsedRealtime() + SoilMeter8In1Protocol.POLL_INTERVAL_MS
                     }
-                    val remaining = (nextPollAt - SystemClock.elapsedRealtime()).coerceIn(80L, 250L).toInt()
-                    val count = sessionPort.read(buffer, remaining)
+
+                    // Keep reading in short slices so polling remains periodic and RX never waits one full second.
+                    val count = session.read(buffer, 220)
                     if (count > 0) {
+                        usbRxReads++
+                        usbRxBytes += count.toLong()
+                        usbLastRxElapsed = SystemClock.elapsedRealtime()
+                        usbLastRxHex = buffer.copyOf(count).joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }.take(520)
                         val frames = accumulator.append(buffer, count)
-                        frames.forEach { frame ->
-                            val sample = SoilMeter8In1Protocol.parseResponse(frame)
-                            if (sample != null) onSoilMeterSample(sample)
+                        usbBufferedBytes = accumulator.bufferedBytes()
+                        usbDroppedBytes = accumulator.droppedBytes()
+                        if (frames.isNotEmpty()) {
+                            frames.forEach { frame ->
+                                val sample = SoilMeter8In1Protocol.parseResponse(frame)
+                                if (sample != null) {
+                                    usbValidFrames++
+                                    onSoilMeterSample(sample)
+                                }
+                            }
+                            if (usbValidFrames > 0L) setUsbState("DATA LIVE · ${usbValidFrames} frame valid · 8 parameter sensor terbaca dan diperbarui.")
+                        } else if (usbRxBytes > 0L && usbValidFrames == 0L) {
+                            setUsbState("RX diterima (${usbRxBytes} byte), tetapi belum tersinkron ke frame 19-byte. Byte sinkronisasi terbuang: ${usbDroppedBytes}.")
                         }
+                    }
+
+                    val afterRead = SystemClock.elapsedRealtime()
+                    if (afterRead >= nextUiUpdateAt) {
+                        val lastRxAge = if (usbLastRxElapsed > 0L) (afterRead - usbLastRxElapsed) / 1000L else -1L
+                        if (usbTxPackets >= 3 && usbRxBytes == 0L) {
+                            usbStateMessage = "PORT TERBUKA · TX ${usbTxPackets}× (${usbTxBytes} byte), RX 0 byte. Meter belum membalas polling."
+                        } else if (usbRxBytes > 0L && usbValidFrames == 0L) {
+                            usbStateMessage = "RX ${usbRxBytes} byte diterima · frame 19-byte belum valid/tersinkron."
+                        } else if (usbValidFrames > 0L && lastRxAge > 5L) {
+                            usbStateMessage = "Data terakhir ${lastRxAge} dtk lalu · menunggu frame baru dari meter."
+                        }
+                        publishUsbDiagnostics()
+                        nextUiUpdateAt = afterRead + 1000L
                     }
                 }
             } catch (e: Exception) {
-                if (usbConnected && !destroyed) mainHandler.post { toast("Pembacaan USB Soil Meter terhenti: ${e.message ?: "I/O error"}") }
-                disconnectUsb()
+                if (usbConnected && !destroyed) {
+                    usbLastError = "${e.javaClass.simpleName}: ${e.message ?: "I/O error"}"
+                    setUsbError("Pembacaan serial terhenti: $usbLastError")
+                    mainHandler.post { if (!destroyed) toast("Pembacaan USB berhenti: ${e.message ?: "I/O error"}") }
+                    disconnectUsb(preserveError = true)
+                }
+            } finally {
+                reading.set(false)
             }
         }
     }
 
-    private fun disconnectUsb() {
+    private fun currentLiveSample(): SoilMeter8In1Protocol.Sample? {
+        val sample = lastSensorSample ?: return null
+        val received = lastSensorReceivedAtElapsed
+        if (!usbConnected || received <= 0L) return null
+        return sample.takeIf { SystemClock.elapsedRealtime() - received <= 5_000L }
+    }
+
+    private fun usbDiagnosticsText(): String {
+        val now = SystemClock.elapsedRealtime()
+        val rxAge = if (usbLastRxElapsed > 0L) "${((now - usbLastRxElapsed).coerceAtLeast(0L) / 1000L)} dtk lalu" else "belum ada"
+        val txAge = if (usbLastTxElapsed > 0L) "${((now - usbLastTxElapsed).coerceAtLeast(0L) / 1000L)} dtk lalu" else "belum ada"
+        return buildString {
+            if (usbDeviceInfo.isNotBlank()) append("Perangkat: ").append(usbDeviceInfo).append('\n')
+            append("Status: ").append(usbStateMessage).append('\n')
+            append("TX polling: ").append(usbTxPackets).append(" paket / ").append(usbTxBytes).append(" byte · ").append(txAge).append('\n')
+            append("RX serial: ").append(usbRxReads).append(" pembacaan / ").append(usbRxBytes).append(" byte · ").append(rxAge).append('\n')
+            append("Frame 19-byte valid: ").append(usbValidFrames).append(" · buffer: ").append(usbBufferedBytes).append(" byte · sinkronisasi terbuang: ").append(usbDroppedBytes).append(" byte")
+            if (usbLastRxHex != "-") append("\nRX terakhir (HEX): ").append(usbLastRxHex)
+            if (usbLastError.isNotBlank()) append("\nError: ").append(usbLastError)
+            append("\nPerintah vendor: 48 byte · respons vendor: 19 byte · bukan Modbus/register map.")
+        }
+    }
+
+    private fun publishUsbDiagnostics() {
+        mainHandler.post {
+            if (destroyed) return@post
+            val text = usbDiagnosticsText()
+            sensorUsbDiagnosticsLabel?.text = text
+            measureUsbDiagnosticsLabel?.text = text
+            sensorUsbStatusLabel?.text = usbStateMessage
+            measureUsbStatusLabel?.text = usbStateMessage
+            measureUsbStatusLabel?.setTextColor(if (usbConnected && currentLiveSample() != null) GREEN else 0xFFB36A17.toInt())
+            if (screen == Screen.SENSOR && ::rawDataLabel.isInitialized) rawDataLabel.text = if (usbLastRxHex != "-") "RX: $usbLastRxHex\n$rawHex" else rawHex
+            if (screen == Screen.MEASURE && currentLiveSample() == null) updateMeasureLiveValues(null)
+            if (screen == Screen.HOME) refreshHomeDashboard()
+        }
+    }
+
+    private fun setUsbState(message: String) {
+        usbStateMessage = message
+        publishUsbDiagnostics()
+    }
+
+    private fun setUsbError(message: String) {
+        usbLastError = message
+        usbStateMessage = message
+        publishUsbDiagnostics()
+    }
+
+    private fun disconnectUsb(preserveError: Boolean = false) {
+        mainHandler.removeCallbacks(usbPermissionTimeout)
         reading.set(false)
         usbConnected = false
         lastSensorReceivedAtElapsed = 0L
-        val p = usbPort; val c = usbConnection
-        usbPort = null; usbConnection = null; activeUsbDeviceId = null; pendingUsbDevice = null
-        try { p?.close() } catch (_: Exception) {}
-        try { c?.close() } catch (_: Exception) {}
-        if (!destroyed) mainHandler.post { if (screen in listOf(Screen.SENSOR, Screen.MEASURE, Screen.HOME)) render() }
+        val session = usbSession
+        usbSession = null
+        activeUsbDeviceId = null
+        pendingUsbDevice = null
+        try { session?.close() } catch (_: Exception) {}
+        if (!preserveError) {
+            usbStateMessage = if (supportedSoilMeterDevices().isNotEmpty()) "USB terdeteksi · port belum dibuka. Tekan Hubungkan USB OTG." else "USB terputus · menunggu perangkat Soil Meter 8-in-1."
+            usbLastError = ""
+        }
+        if (!destroyed) mainHandler.post {
+            publishUsbDiagnostics()
+            if (screen in listOf(Screen.SENSOR, Screen.MEASURE, Screen.HOME)) render()
+        }
     }
 
     private fun usbDeviceFromIntent(intent: Intent): UsbDevice? = try {
