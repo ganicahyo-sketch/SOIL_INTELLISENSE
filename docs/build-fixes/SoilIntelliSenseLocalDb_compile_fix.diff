@@ -1,0 +1,39 @@
+--- /mnt/data/soilintellisense_before_compilefix/Soil-IntelliSense_Android_v1.4.4_AgronomyComplete_FullNative/app/src/main/java/id/ac/uns/soilintellisense/SoilIntelliSenseLocalDb.kt	2026-12-17 16:09:06.000000000 +0000
++++ /mnt/data/soilintellisense_compilefix/Soil-IntelliSense_Android_v1.4.4_AgronomyComplete_FullNative/app/src/main/java/id/ac/uns/soilintellisense/SoilIntelliSenseLocalDb.kt	2026-12-17 17:30:58.192960295 +0000
+@@ -246,11 +246,11 @@
+     fun setting(key: String, fallback: String = ""): String = readableDatabase.rawQuery("SELECT value FROM settings WHERE key=?", arrayOf(key)).use { c -> if (c.moveToFirst()) c.getString(0) else fallback }
+     fun setSetting(key: String, value: String) { writableDatabase.insertWithOnConflict(TABLE_SETTINGS, null, ContentValues().apply { put("key", key); put("value", value) }, SQLiteDatabase.CONFLICT_REPLACE) }
+ 
+-    fun cropProfile(code: String): CropProfileReference? = readableDatabase.rawQuery("SELECT * FROM crop_profiles WHERE crop_code=?", arrayOf(code)).use { c ->
++    internal fun cropProfile(code: String): CropProfileReference? = readableDatabase.rawQuery("SELECT * FROM crop_profiles WHERE crop_code=?", arrayOf(code)).use { c ->
+         if (!c.moveToFirst()) null else CropProfileReference(c.getString(c.getColumnIndexOrThrow("crop_code")), c.getString(c.getColumnIndexOrThrow("label")), c.getDouble(c.getColumnIndexOrThrow("population")), c.getString(c.getColumnIndexOrThrow("spacing")), c.getString(c.getColumnIndexOrThrow("population_note")), c.getString(c.getColumnIndexOrThrow("source")), c.getString(c.getColumnIndexOrThrow("application_method")), c.getString(c.getColumnIndexOrThrow("schedule")), c.getInt(c.getColumnIndexOrThrow("frequency")), c.getString(c.getColumnIndexOrThrow("profile_note")))
+     }
+ 
+-    fun sopGroup(crop: String, age: Double, soilType: String = "mineral"): SopDoseGroup? {
++    internal fun sopGroup(crop: String, age: Double, soilType: String = "mineral"): SopDoseGroup? {
+         val sql = "SELECT * FROM sop_groups WHERE crop_code=? AND (soil_type='all' OR soil_type=?) AND ? BETWEEN min_age AND max_age ORDER BY CASE WHEN soil_type=? THEN 0 ELSE 1 END LIMIT 1"
+         return readableDatabase.rawQuery(sql, arrayOf(crop, soilType, age.toString(), soilType)).use { c ->
+             if (!c.moveToFirst()) null else {
+@@ -261,11 +261,11 @@
+         }
+     }
+ 
+-    fun sopEvents(stage: String): List<SopEventReference> = readableDatabase.rawQuery("SELECT * FROM sop_events WHERE crop_code='oilpalm' AND stage=? ORDER BY month_after_planting", arrayOf(stage)).use { c ->
++    internal fun sopEvents(stage: String): List<SopEventReference> = readableDatabase.rawQuery("SELECT * FROM sop_events WHERE crop_code='oilpalm' AND stage=? ORDER BY month_after_planting", arrayOf(stage)).use { c ->
+         buildList { while (c.moveToNext()) { val id=c.getLong(c.getColumnIndexOrThrow("event_id")); val products=readableDatabase.rawQuery("SELECT ep.product_code,ep.amount_g_tree,fp.display_name,fp.nutrient_element FROM sop_event_products ep JOIN fertilizer_products fp ON fp.product_code=ep.product_code WHERE ep.event_id=?", arrayOf(id.toString())).use { p -> buildList { while(p.moveToNext()) add(SopProductReference(p.getString(0),p.getString(2),p.getDouble(1),if(p.isNull(3)) null else p.getString(3))) } }; add(SopEventReference(c.getInt(c.getColumnIndexOrThrow("month_after_planting")),products,c.getString(c.getColumnIndexOrThrow("application_method")),c.getString(c.getColumnIndexOrThrow("source")))) } }
+     }
+ 
+-    fun classificationRule(parameter: String, method: String): SoilClassRule? = readableDatabase.rawQuery("SELECT * FROM classification_rules WHERE parameter=? AND method=?", arrayOf(parameter, method)).use { c ->
++    internal fun classificationRule(parameter: String, method: String): SoilClassRule? = readableDatabase.rawQuery("SELECT * FROM classification_rules WHERE parameter=? AND method=?", arrayOf(parameter, method)).use { c ->
+         if (!c.moveToFirst()) null else {
+             val cuts = JSONArray(c.getString(c.getColumnIndexOrThrow("cuts_json"))).let { a -> (0 until a.length()).map { a.getDouble(it) } }
+             val labels = JSONArray(c.getString(c.getColumnIndexOrThrow("labels_json"))).let { a -> (0 until a.length()).map { a.getString(it) } }
+@@ -274,7 +274,7 @@
+     }
+ 
+     fun modelParameter(key: String, fallback: Double): Double = readableDatabase.rawQuery("SELECT value FROM model_parameters WHERE parameter=?", arrayOf(key)).use { if (it.moveToFirst()) it.getDouble(0) else fallback }
+-    fun awcRule(crop: String): AwcRule? = readableDatabase.rawQuery("SELECT * FROM awc_rules WHERE crop_code=?", arrayOf(crop)).use { c ->
++    internal fun awcRule(crop: String): AwcRule? = readableDatabase.rawQuery("SELECT * FROM awc_rules WHERE crop_code=?", arrayOf(crop)).use { c ->
+         if (!c.moveToFirst()) null else AwcRule(c.getDouble(c.getColumnIndexOrThrow("severe")),c.getDouble(c.getColumnIndexOrThrow("trigger_pct")),c.getDouble(c.getColumnIndexOrThrow("optimal")),c.getString(c.getColumnIndexOrThrow("note"))).takeIf { it.trigger > 0 }
+     }
+     fun limeRadius(crop: String, age: Double, fallback: Double): Double = readableDatabase.rawQuery("SELECT radius_m FROM lime_radius_rules WHERE crop_code=? AND ? BETWEEN min_age AND max_age LIMIT 1", arrayOf(crop, age.toString())).use { if (it.moveToFirst()) it.getDouble(0) else fallback }

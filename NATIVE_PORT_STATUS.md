@@ -35,3 +35,11 @@ CH340/CH341 USB Host IDs, permission, registration, poll request, vendor respons
 
 ## Explicit remaining validation
 No Android SDK/Gradle build was run in this environment, so no installable APK is claimed. A real USB meter/OTG hardware test is still required to confirm serial framing, baud/parity/stop bits, and decoded values against the vendor app on the same sensor. SOPs marked provisional or proxy must be locally reviewed against soil/leaf analysis, the applicable local cultivation SOP and production targets before field use.
+
+
+## GitHub Actions compile fixes (after run 50113613609)
+
+- Warnings list used `it` inside a `let { w -> ... }` scope; changed to the named `w` receiver and explicit `warning` item.
+- Farm crop spinner attempted to call `n(age)` outside the local function's scope; now parses the age EditText locally with comma-decimal support.
+- SQLite reference accessors returning internal reference data classes are now `internal`, resolving Kotlin visibility diagnostics without widening model visibility.
+- These are compile-scope/visibility fixes only; agronomy equations, database schema, USB protocol, and UI layout are unchanged.

@@ -1,0 +1,9 @@
+Compile error fixes for workflow run 50113613609
+
+PASS - warnings list now iterates named variable `w` with explicit `warning`
+PASS - crop spinner parses age independently of callback-local function
+PASS - database reference accessors use internal visibility for internal model types
+PASS - source preflight 51/51
+PASS - agronomy tests 18/18
+PASS - USB 8-in-1 protocol test
+NOT RUN - full Android Gradle APK build (Gradle/Android SDK unavailable in local environment)

@@ -488,7 +488,7 @@ class MainActivity : AppCompatActivity() {
         addSection(body,"Cara Aplikasi","");val method=card();method.addView(label(rec?.method?:"Metode aplikasi belum tersedia.",13f,TEXT,false));body.addView(method)
         addSection(body,"Frekuensi & Waktu","");val schedule=card();schedule.addView(label(rec?.schedule?:"Belum ada rekomendasi jadwal.",13f,GREEN,true));body.addView(schedule)
         rec?.lime?.let{lime->val c=card();c.addView(label("Kalkulator Dolomit — Area Piringan",14f,TEXT,true));parameterRow(c,"Dosis", "${SoilScience.fmt(lime.kgPerTree,2)} kg/pohon", "${SoilScience.fmt(lime.kgPerHa,1)} kg/ha");parameterRow(c,"Total lahan","${SoilScience.fmt(lime.fieldKg,1)} kg","${SoilScience.fmt(farm.areaHa,2)} ha");parameterRow(c,"Geometri","r=${SoilScience.fmt(lime.radiusM,2)} m","${SoilScience.fmt(lime.areaM2,2)} m²/piringan");parameterRow(c,"Tanah dihitung","${SoilScience.fmt(lime.soilMassKg,1)} kg/piringan","Kedalaman ${SoilScience.fmt(lime.depthCm,0)} cm");parameterRow(c,"Parameter","pH target ${SoilScience.fmt(lime.targetPh,1)}","Buffer ${SoilScience.fmt(lime.bufferCapacity)} · BD ${SoilScience.fmt(lime.bulkDensity)} · CCE ${SoilScience.fmt(lime.cce)}%");c.addView(label(lime.note,11f,MUTED,false));body.addView(c)}
-        rec?.warnings?.takeIf{it.isNotEmpty()}?.let{w->val c=card();c.addView(label("Peringatan",14f,0xFF9B641F.toInt(),true));it.forEach{c.addView(label("• $it",11f,MUTED,false))};body.addView(c)}
+        rec?.warnings?.takeIf{it.isNotEmpty()}?.let{w->val c=card();c.addView(label("Peringatan",14f,0xFF9B641F.toInt(),true));w.forEach { warning -> c.addView(label("• $warning",11f,MUTED,false)) };body.addView(c)}
         rec?.let{val c=card();c.addView(label("Sumber SOP",13f,TEXT,true));c.addView(label(it.source,11f,MUTED,false));body.addView(c)}
         body.addView(actionButton("⇩ Simpan PDF"){saveReportPdf(farm,reading,rec)})
     }
@@ -875,7 +875,8 @@ class MainActivity : AppCompatActivity() {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
                 if (existing == null) {
                     val code=cropCodes[position]; population.setText(SoilScience.population(code, db).toString())
-                    radius.setText(SoilScience.limeRadius(code, n(age) ?: 0.0, db).toString())
+                    val currentAge = age.text.toString().trim().replace(',', '.').toDoubleOrNull() ?: 0.0
+                    radius.setText(SoilScience.limeRadius(code, currentAge, db).toString())
                 }
             }
         }
