@@ -1,0 +1,13 @@
+tools/usbtest/AndroidUsbStubs.kt:48:44: warning: parameter 'force' is never used
+    fun claimInterface(intf: UsbInterface, force: Boolean): Boolean {
+                                           ^
+tools/usbtest/AndroidUsbStubs.kt:57:42: warning: parameter 'timeout' is never used
+        buffer: ByteArray?, length: Int, timeout: Int
+                                         ^
+tools/usbtest/AndroidUsbStubs.kt:73:77: warning: parameter 'timeout' is never used
+    fun bulkTransfer(endpoint: UsbEndpoint, buffer: ByteArray, length: Int, timeout: Int): Int {
+                                                                            ^
+tools/usbtest/AndroidUsbStubs.kt:86:20: warning: parameter 'device' is never used
+    fun openDevice(device: UsbDevice): UsbDeviceConnection? = connection
+                   ^
+PASS: exact WCH FF/01/02 interface selection, CH34x init/9600 8-N-1, TX/RX bulk transport, endpoint diagnostics, interface release, and invalid-interface errors

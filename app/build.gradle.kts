@@ -11,8 +11,8 @@ android {
         applicationId = "id.ac.uns.soilintellisense"
         minSdk = 23
         targetSdk = 35
-        versionCode = 153
-        versionName = "1.4.8"
+        versionCode = 155
+        versionName = "1.5.0"
     }
 
     compileOptions {

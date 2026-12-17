@@ -1,4 +1,4 @@
-# Ringkasan perbaikan USB Soil-IntelliSense Android v1.4.8
+# Ringkasan perbaikan USB Soil-IntelliSense Android v1.4.9
 
 - Tidak menggunakan Modbus register map. Perintah vendor 48 byte dan respons 19 byte diverifikasi terhadap APK Soil Detector 1.0.2-2.
 - Transport native mengharuskan interface WCH serial `FF/01/02` serta endpoint Bulk IN/OUT, sesuai pemilihan interface di driver vendor.

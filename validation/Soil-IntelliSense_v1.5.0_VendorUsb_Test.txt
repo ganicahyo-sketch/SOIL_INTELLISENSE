@@ -1,0 +1,1 @@
+PASS: vendor WCH FF/01/02 interface, exact 9600 baud control values, 500ms control timeout, 8-N-1, 20x32-byte UsbRequest queue, 10s Bulk OUT, 48-byte poll, 19-byte RX via requestWait, and re-queue

@@ -19,3 +19,8 @@ APK vendor memeriksa VID/PID `1A86:7523`, `1A86:5523`, `1A86:5512`, dan `1A86:E0
 ## Informasi yang perlu dikirim bila tetap gagal
 
 Kirim screenshot bagian Diagnostik USB yang memuat VID/PID, class/subclass/protocol, alamat endpoint, TX, RX, frame valid, HEX RX terakhir, dan error terakhir. Jangan hanya mengirim tangkapan layar tulisan "USB terdeteksi" karena itu tidak menunjukkan tahap komunikasi serial.
+
+
+## v1.4.9 — worker polling
+
+Jika status berhenti pada menunggu polling, gunakan tombol `Kirim polling sekarang` di Ukur atau Sensor. Lihat `Worker polling`, `TX percobaan`, `TX sukses`, `TX gagal`, `RX byte`, dan `Frame valid`. Panduan terperinci: `USB_POLLING_TROUBLESHOOTING_v1.4.9_ID.md`.
