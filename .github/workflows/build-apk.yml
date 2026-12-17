@@ -23,8 +23,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      # Explicitly fetch the branch ref instead of the event SHA.
+      # This avoids "couldn't find remote ref <sha>" during checkout.
       - name: Checkout source
         uses: actions/checkout@v4
+        with:
+          ref: refs/heads/main
+          fetch-depth: 1
+
+      - name: Confirm checked-out source
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Workflow ref: ${GITHUB_REF}"
+          echo "Workflow SHA: ${GITHUB_SHA}"
+          echo "Checked out SHA: $(git rev-parse HEAD)"
+          test "$(git branch --show-current)" = "main"
+          test -n "$(git rev-parse HEAD)"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -58,12 +73,14 @@ jobs:
 
       - name: Run native source preflight and agronomy model tests
         run: |
+          set -euo pipefail
           python3 tools/preflight.py
           python3 tools/test_agronomy.py
           bash tools/test_soil_meter_protocol.sh
 
       - name: Verify toolchain
         run: |
+          set -euo pipefail
           java -version
           gradle --version
           test -d "$ANDROID_HOME/platforms/android-${ANDROID_COMPILE_SDK}"
