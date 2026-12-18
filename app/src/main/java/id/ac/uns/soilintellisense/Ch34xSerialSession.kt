@@ -45,8 +45,10 @@ class Ch34xSerialSession private constructor(
         val request = SoilMeter8In1Protocol.buildReadRequest(functionCode, startRegister, quantity)
         val collected = ByteArrayOutputStream(SoilMeter8In1Protocol.MAX_RESPONSE_BYTES)
 
-        // Match the example APK: clear both hardware directions before each query.
-        port.purgeHwBuffers(true, true)
+        // CH34x does not implement UsbSerialPort.purgeHwBuffers(); the library
+        // deliberately throws UnsupportedOperationException for this method.
+        // Do not call it: start a fresh software collector for this transaction
+        // and let the serial driver's read() deliver incoming bytes.
         port.write(request, SoilMeter8In1Protocol.WRITE_TIMEOUT_MS)
         onTx(request.copyOf())
 
