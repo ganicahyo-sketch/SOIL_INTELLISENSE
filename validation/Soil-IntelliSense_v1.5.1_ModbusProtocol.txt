@@ -1,0 +1,3 @@
+PASS: SIM_SAWIT Modbus RTU requests, CRC16, 21-byte FC04/FC03 responses, 8-register mapping, fragmented/noisy RX, split fallback and pH validation
+FC04=01 04 00 00 00 08 F1 CC
+FC03=01 03 00 00 00 08 44 0C

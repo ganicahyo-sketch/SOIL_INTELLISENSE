@@ -1,60 +1,62 @@
-import id.ac.uns.soilintellisense.SoilMeter8In1Protocol
-import id.ac.uns.soilintellisense.SoilMeter8In1FrameAccumulator
+import id.ac.uns.soilintellisense.SoilMeter8In1Protocol as P
+
+private fun hex(bytes: ByteArray) = bytes.joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }
+
+private fun response(function: Int, regs: IntArray): ByteArray {
+    val frame = ByteArray(5 + regs.size * 2)
+    frame[0] = 1
+    frame[1] = function.toByte()
+    frame[2] = (regs.size * 2).toByte()
+    regs.forEachIndexed { index, value ->
+        frame[3 + index * 2] = (value ushr 8).toByte()
+        frame[4 + index * 2] = value.toByte()
+    }
+    val crc = P.crc16(frame, 0, frame.size - 2)
+    frame[frame.lastIndex - 1] = (crc and 0xFF).toByte()
+    frame[frame.lastIndex] = ((crc ushr 8) and 0xFF).toByte()
+    return frame
+}
 
 fun main() {
-    check(SoilMeter8In1Protocol.POLL_COMMAND.size == 48) { "Poll command must be 48 bytes" }
-    val expectedPollHex = "5A A5 2F 12 00 00 00 01 00 02 00 03 00 04 00 05 00 06 00 07 00 08 00 09 00 10 00 11 00 12 00 13 00 14 09 15 09 16 09 17 09 18 09 19 09 20 D2 C9"
-    val actualPollHex = SoilMeter8In1Protocol.POLL_COMMAND.joinToString(" ") { "%02X".format(it.toInt() and 0xff) }
-    check(actualPollHex == expectedPollHex) { "The poll frame must exactly match the vendor APK bytes" }
+    val fc04 = P.buildReadRequest(0x04, 0, 8)
+    check(hex(fc04) == "01 04 00 00 00 08 F1 CC") { "Wrong primary query: ${hex(fc04)}" }
+    val fc03 = P.buildReadRequest(0x03, 0, 8)
+    check(hex(fc03) == "01 03 00 00 00 08 44 0C") { "Wrong fallback query: ${hex(fc03)}" }
+    check(P.buildReadRequest(0x04, 4, 4).contentEquals(byteArrayOf(1,4,0,4,0,4,0xB0.toByte(),0x08.toByte())))
 
-    val frame = byteArrayOf(
-        0x5A, 0xA5.toByte(), 0x13,
-        0x02, 0xD0.toByte(), // moisture 72.0%
-        0x01, 0x23,          // temperature 29.1 C
-        0x01, 0xF4.toByte(), // EC 500 uS/cm
-        0x00, 0x3A,          // pH 5.8
-        0x00, 0x7E,          // N available 126 mg/kg
-        0x00, 0x2D,          // P 45 mg/kg
-        0x00, 0xD2.toByte(), // K 210 mg/kg
-        0x00, 0x09           // Fertility meter 9
-    )
-    val parsed = SoilMeter8In1Protocol.parseResponse(frame) ?: error("Valid 19-byte frame not parsed")
-    check(parsed.moisturePercent == 72.0)
-    check(parsed.temperatureC == 29.1)
-    check(parsed.ecMicroSiemensCm == 500.0)
-    check(parsed.ph == 5.8 && parsed.phValid)
-    check(parsed.nitrogenAvailableMgKg == 126.0)
-    check(parsed.phosphorusMgKg == 45.0)
-    check(parsed.potassiumMgKg == 210.0)
-    check(parsed.fertilityValue == 9.0)
+    val regs = intArrayOf(720, 291, 500, 58, 126, 45, 210, 9)
+    val frame = response(0x04, regs)
+    check(frame.size == 21)
+    check(P.parseResponseFrame(frame, 0x04, 8)?.contentEquals(regs) == true)
+    val sample = P.sampleFromRegisters(regs, listOf(frame)) ?: error("Could not map eight register values")
+    check(sample.moisturePercent == 72.0)
+    check(sample.temperatureC == 29.1)
+    check(sample.ecMicroSiemensCm == 500.0)
+    check(sample.ph == 5.8 && sample.phValid)
+    check(sample.nitrogenAvailableMgKg == 126.0)
+    check(sample.phosphorusMgKg == 45.0)
+    check(sample.potassiumMgKg == 210.0)
+    check(sample.fertilityValue == 9.0)
 
-    val invalidPh = frame.copyOf().also { it[9] = 0x01; it[10] = 0x00 }
-    check(SoilMeter8In1Protocol.parseResponse(invalidPh)?.phValid == false)
-    check(SoilMeter8In1Protocol.parseResponse(frame.copyOf(18)) == null)
+    // RX may be fragmented or preceded by noise. The complete valid RTU frame must still be found.
+    val noisyStream = byteArrayOf(0x55, 0x7E) + frame
+    check(P.findResponseFrame(noisyStream.copyOfRange(0, 9), 0x04, 8) == null)
+    check(P.findResponseFrame(noisyStream, 0x04, 8)?.contentEquals(frame) == true)
+    check(P.parseResponseFrame(frame.copyOf().also { it[it.lastIndex] = (it.last().toInt() xor 0x01).toByte() }, 0x04, 8) == null)
+    check(P.parseResponseFrame(frame.copyOf(20), 0x04, 8) == null)
+    check(P.parseResponseFrame(response(0x03, regs), 0x04, 8) == null)
+    check(P.parseResponseFrame(response(0x04, regs.copyOf(7)), 0x04, 8) == null)
 
-    val accumulator = SoilMeter8In1FrameAccumulator()
-    check(accumulator.append(frame.copyOfRange(0, 7), 7).isEmpty())
-    val rest = frame.copyOfRange(7, 19)
-    val first = accumulator.append(rest, rest.size)
-    check(first.size == 1 && first[0].contentEquals(frame))
-    val pair = frame + frame
-    val both = accumulator.append(pair, pair.size)
-    check(both.size == 2 && both.all { it.size == 19 })
+    // The split-register fallback produces the same ordered eight-value array.
+    val first = response(0x04, regs.copyOfRange(0, 4))
+    val second = response(0x04, regs.copyOfRange(4, 8))
+    val merged = P.parseResponseFrame(first, 0x04, 4)!! + P.parseResponseFrame(second, 0x04, 4)!!
+    check(merged.contentEquals(regs))
 
-    // Recover alignment after a single leading noise byte and a fragmented transfer.
-    val noisyAccumulator = SoilMeter8In1FrameAccumulator()
-    val noisy = byteArrayOf(0x7E) + frame + frame
-    val noisyFirst = noisyAccumulator.append(noisy.copyOfRange(0, 11), 11)
-    check(noisyFirst.isEmpty())
-    val noisyRest = noisy.copyOfRange(11, noisy.size)
-    val recovered = noisyAccumulator.append(noisyRest, noisyRest.size)
-    check(recovered.size == 2 && recovered.all { it.contentEquals(frame) })
-    check(noisyAccumulator.droppedBytes() == 1L) { "Accumulator must discard one leading noise byte to resynchronize" }
+    val invalidPh = regs.copyOf().also { it[3] = 150 }
+    check(P.sampleFromRegisters(invalidPh, listOf(response(0x04, invalidPh)))?.phValid == false)
 
-    // Confirm vendor parser behavior: a 19-byte payload is parsed by offsets/length, not magic bytes.
-    val noMagicHeader = frame.copyOf().also { it[0] = 0x01; it[1] = 0x02 }
-    check(SoilMeter8In1Protocol.parseResponse(noMagicHeader)?.ph == 5.8)
-
-    println("PASS: exact vendor poll bytes, all 8 sensor fields, scale factors, pH validation, 19-byte length, fragmented/consecutive/noisy-frame resynchronization")
-    println("POLL_HEX=" + SoilMeter8In1Protocol.POLL_COMMAND.joinToString(" ") { "%02X".format(it.toInt() and 0xff) })
+    println("PASS: SIM_SAWIT Modbus RTU requests, CRC16, 21-byte FC04/FC03 responses, 8-register mapping, fragmented/noisy RX, split fallback and pH validation")
+    println("FC04=" + hex(fc04))
+    println("FC03=" + hex(fc03))
 }

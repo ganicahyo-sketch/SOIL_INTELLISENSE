@@ -1,12 +1,10 @@
-# Petunjuk menerapkan Soil-IntelliSense Android v1.5.0
+# Petunjuk menerapkan Soil-IntelliSense Android v1.5.1
 
-1. Ekstrak file overlay v1.5.0 ke root repository `SOIL_INTELLISENSE`, pertahankan seluruh struktur folder dan izinkan replace file.
+1. Ekstrak seluruh isi overlay v1.5.1 ke root repository GitHub `SOIL_INTELLISENSE`, pertahankan struktur folder dan izinkan file diperbarui.
 2. Commit dan push ke branch `main`.
-3. Jalankan workflow `Build Soil-IntelliSense Android v1.5.0 (Full Native USB)` di GitHub Actions.
-4. Pastikan tahap `:app:assembleDebug` dan upload artifact berhasil.
-5. Unduh artifact `Soil-IntelliSense-Android-v1.5.0`, lalu pasang APK.
-6. Dengan meter vendor terhubung, buka `Ukur → Diagnostik USB`. Alur dianggap menerima data hanya jika `RX byte` bertambah dan `Frame 19-byte valid` bertambah; status port terbuka saja bukan bukti data terbaca.
+3. Jalankan workflow `Build Soil-IntelliSense Android v1.5.1 (Modbus USB serial)` pada GitHub Actions.
+4. Pastikan job test dan `:app:assembleDebug` berhasil.
+5. Unduh artifact `Soil-IntelliSense-Android-v1.5.1` dan instal APK hasil build.
+6. Sambungkan sensor menggunakan OTG; pada Diagnostik USB periksa Serial TX, Serial RX, HEX RX dan `Respons Modbus CRC valid`.
 
-Perubahan inti: `WchCh34xUsbSession.kt`, `MainActivity.kt`, test stub dan transport, preflight, Gradle version, workflow, dan dokumen.
-
-Application ID tetap `id.ac.uns.soilintellisense`. Untuk update-in-place, signing key harus sama dengan APK lama.
+APK belum dibangun di lingkungan pengembangan ini dan hardware belum diuji di sini. Jangan mengganti APK yang sedang digunakan sampai workflow selesai dan file APK berhasil dihasilkan.

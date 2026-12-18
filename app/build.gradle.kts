@@ -11,8 +11,8 @@ android {
         applicationId = "id.ac.uns.soilintellisense"
         minSdk = 23
         targetSdk = 35
-        versionCode = 155
-        versionName = "1.5.0"
+        versionCode = 156
+        versionName = "1.5.1"
     }
 
     compileOptions {
@@ -37,4 +37,5 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.10.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
+    implementation("com.github.mik3y:usb-serial-for-android:3.12.0")
 }

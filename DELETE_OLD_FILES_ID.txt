@@ -1,0 +1,7 @@
+Setelah menyalin overlay v1.5.1 ke repository, hapus file lama berikut jika masih ada:
+- app/src/main/java/id/ac/uns/soilintellisense/WchCh34xUsbSession.kt
+- tools/test_wch_usb_session.sh
+- tools/usbtest/AndroidUsbStubs.kt
+- tools/usbtest/WchCh34xUsbSessionTest.kt
+
+File tersebut milik jalur raw-USB v1.5.0 dan tidak lagi digunakan pada v1.5.1.

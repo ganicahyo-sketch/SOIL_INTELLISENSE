@@ -1,43 +1,36 @@
-# Soil-IntelliSense Android v1.5.0 — Status source native dan transport USB vendor
+# Soil-IntelliSense Android v1.5.1 — status source native
 
-## Arsitektur aplikasi
+## Fitur native yang dipertahankan
 
-- Android native Kotlin / Android Views; tidak menggunakan WebView atau PWA.
-- Application ID / namespace tetap `id.ac.uns.soilintellisense`.
-- SQLite lokal schema v5 menyimpan lahan, pengukuran, kalibrasi, pengaturan dan referensi komoditas/SOP.
-- Layar Pantau, Lahan, Ukur, Riwayat, Grafik/Perbandingan, Analisis/Pupuk, Laporan, Sensor/Konektivitas, Pengaturan, bantuan dan drawer native tetap dipertahankan.
-- Halaman Ukur dan Pantau menggunakan nilai sensor USB terkini yang sudah melewati transformasi kalibrasi per parameter. Nilai mentah dan metadata kalibrasi tetap disimpan.
-- Riwayat menyertakan suhu tanah, kelembapan tanah dan fertility meter.
+- Kotlin Android Views, navigation drawer dan bottom navigation.
+- SQLite lokal schema v5: lahan, pengukuran, histori, kalibrasi, pengaturan dan data referensi komoditas/SOP.
+- Interpretasi N-tersedia, estimasi N-total dengan rasio 6,3%, klasifikasi, rekomendasi pupuk tunggal/NPK, dolomit piringan, kalibrasi, PDF/CSV, grafik dan histori.
+- Tampilan layar tidak dirombak; perubahan terpusat pada jalur pembacaan meter USB 8-in-1 dan teks diagnostik pendukungnya.
 
-## Pencocokan transport USB terhadap APK vendor
+## Bukti reverse engineering APK contoh
 
-Acuan langsung adalah file pengguna `Soil_Detector_1.0.2-2(1).apk`, bukan asumsi serial generik.
+APK `SIM_SAWIT_V1531.apk` yang diunggah pengguna memuat `UsbSoilMeter` dan library `com.hoho.android.usbserial`. Bytecode menunjukkan:
 
-- VID/PID: `1A86:7523`, `1A86:5523`, `1A86:5512`, `1A86:E010`.
-- Interface serial WCH: class/subclass/protocol `FF/01/02`.
-- Endpoint IN yang dipakai vendor: Bulk IN dengan max packet 32 byte; Bulk OUT dari interface yang sama.
-- Control timeout: 500 ms.
-- Inisialisasi: request `0xA1/value 0`, kemudian `0x5F/value 0` untuk baca chip version.
-- Baud 9600: control OUT `0x9A/value 0x1312/index 0xD982`, dan `0x9A/value 0x0F2C/index 0x0004`.
-- Flow control NONE: `0x9A/value 0x2727/index 0`; DTR/RTS idle: `0xA4/value 0x00FF/index 0`; line format 8-N-1 menggunakan LCR `0xC3`.
-- RX: 20 objek `UsbRequest` dengan direct buffer 32 byte, pembacaan asinkron melalui `UsbDeviceConnection.requestWait()`, lalu request dimasukkan kembali ke antrean.
-- TX: paket polling vendor 48 byte langsung setiap 1 detik, Bulk OUT timeout 10.000 ms.
-- Jawaban: payload 19 byte, dipetakan ke moisture, temperature, EC, pH, N-tersedia, P, K dan fertility.
+- `UsbSerialProber.getDefaultProber().findAllDrivers(usbManager)`, lalu port pertama pada driver yang ditemukan.
+- `port.open(connection)`, `setParameters(9600, 8, 1, 0)`, `setDTR(true)`, `setRTS(true)`.
+- `readOnce()` mencoba `readRegisters(4, 0, 8)`, `readSplitRegisters(4)`, `readRegisters(3, 0, 8)`, `readSplitRegisters(3)`.
+- Setiap `readRegisters` membuat request Modbus 8-byte, purge kedua buffer serial, tulis timeout 700 ms, lalu baca dalam potongan 180 ms sampai 1300 ms/96 byte dan validasi response frame + CRC16.
+- Pemetaan 8 nilai: moisture/10, temperature/10, EC raw, pH/10, N, P, K, fertility.
 
-Protokol ini bukan Modbus RTU dan tidak memiliki alamat holding/input register. Mengubah alamat register tidak relevan untuk jalur baca sensor ini.
+## Implementasi v1.5.1
 
-## Worker dan diagnostik
+- Driver upstream `usb-serial-for-android:3.12.0` dan `Ch34xSerialDriver`.
+- 9600 8-N-1, DTR/RTS ON.
+- Worker tunggal untuk transaksi request/response serial agar tidak ada read worker dan write worker yang berebut port CH34x.
+- Request FC04 `01 04 00 00 00 08 F1 CC`, fallback split FC04, FC03 `01 03 00 00 00 08 44 0C`, fallback split FC03.
+- Respons hanya diakui bila unit, function, byte count dan CRC16 valid. Nilai ditampilkan melalui model sampel yang sama, kemudian kalibrasi aktif dijalankan seperti sebelumnya.
 
-TX polling dan RX UsbRequest berjalan pada dua worker terpisah yang terikat pada identitas sesi USB. Diagnostik membedakan status perangkat/izin/interface, worker polling, reader UsbRequest, jumlah paket dan byte TX, jumlah completion/byte RX, HEX RX, buffer accumulator dan frame 19-byte valid. Status `USB terdeteksi` atau `port terbuka` tidak dianggap sebagai bukti bahwa data sensor sudah diterima.
+## Validasi source
 
-## Validasi source v1.5.0
-
-- Preflight: 87 pemeriksaan dan 6 file XML lulus.
-- Agronomi: 18 assertion numerik/source lulus.
-- Protokol: perintah 48 byte, pemetaan delapan nilai, scaling, batas pH, fragmentasi dan resinkronisasi lulus.
-- Kalibrasi: 10 assertion numerik lulus.
-- Transport vendor mock: descriptor interface, nilai baud 9600, timeout control 500 ms, line 8-N-1, antrean 20×32 byte, timeout Bulk OUT 10 detik, RX 19 byte melalui requestWait dan re-queue lulus.
+- Preflight: 84 pemeriksaan dan 6 file XML lulus.
+- Protokol: FC04/FC03 request bytes, CRC, response full/split, pemetaan 8 parameter, noise/fragmentation, dan validasi pH lulus.
+- Tes agronomi dan kalibrasi harus lulus bersama preflight sebelum build.
 
 ## Batas yang belum diverifikasi
 
-Belum dilakukan kompilasi Gradle/APK di lingkungan ini karena Android SDK dan Gradle tidak tersedia. Belum dilakukan pengujian listrik/USB dengan meter dan ponsel OTG fisik. Mock host-side membuktikan pemanggilan API dan parameter source, bukan jaminan bahwa meter fisik membalas. Setelah build GitHub Actions berhasil dan APK dipasang, keberhasilan hardware harus diverifikasi melalui RX byte lebih dari nol dan frame valid yang bertambah. Jika tidak, catat VID/PID, descriptor endpoint, TX, RX dan HEX agar diagnosis tahap komunikasi tidak perlu menebak alamat register.
+Lingkungan ini tidak memiliki Android SDK dan Gradle sehingga APK v1.5.1 belum dikompilasi di sini. Source tests tidak dapat membuktikan komunikasi listrik/USB dengan meter fisik. Setelah build dan instal, validasi akhir harus dilakukan dengan meter dan HP OTG yang sama: TX request sukses, Serial RX byte > 0, dan jumlah respons Modbus CRC valid bertambah.

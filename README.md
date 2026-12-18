@@ -1,77 +1,78 @@
-# Soil-IntelliSense Android v1.5.0 — Full Native Android
+# Soil-IntelliSense Android v1.5.1 — Full Native Android
 
-**Release ini adalah aplikasi Android native murni.** Seluruh layar aplikasi dirender oleh Kotlin Android Views di `MainActivity`; tidak ada PWA, browser app, WebView, service worker, frontend web, server lokal, atau folder gateway dalam paket ini.
+**v1.5.1 memperbaiki jalur USB Soil Meter 8-in-1 berdasarkan APK SIM_SAWIT v1.5.31 yang terbukti menampilkan delapan nilai sensor.** Tampilan dan fitur aplikasi native tetap dipertahankan; perubahan utama hanya pada driver serial, urutan transaksi, dan parser data USB.
 
 ## Desain dan navigasi
 
-Tampilan mengikuti referensi UI Android yang diberikan: identitas hijau pertanian, splash screen, toolbar Soil-IntelliSense, kartu lahan aktif, ringkasan N/P/K/pH/EC, kartu rekomendasi, navigasi bawah **Pantau · Lahan · Ukur · Riwayat · Menu**, dan navigation drawer.
+Aplikasi tetap native Android Kotlin Views (bukan WebView/PWA). Tampilan, menu drawer, bottom navigation **Pantau · Lahan · Ukur · Riwayat · Menu**, layar analisis/pupuk, grafik, laporan, kalibrasi, histori, pengaturan, dan bantuan dipertahankan.
 
-Menu drawer membuka layar Android native:
-- Beranda
-- Pengukuran
-- Analisis & Pupuk
-- Perbandingan / Grafik
-- Laporan
-- Sensor & Konektivitas USB
-- Pengaturan dan kalibrasi
-- Tentang Aplikasi dan Bantuan
+## Perubahan penting v1.5.1 — jalur baca USB
 
-Layar detail rekomendasi, formulir lahan, pengukuran, dialog kalibrasi, riwayat, serta ekspor laporan juga berjalan di Android native. Navigasi bawah tetap tersedia pada Pantau, Lahan, Ukur, Riwayat, dan Grafik/Perbandingan.
+v1.5.0 sebelumnya mengikuti protokol proprietary dari `Soil_Detector_1.0.2-2(1).apk`. Pemeriksaan APK contoh SIM_SAWIT yang baru diunggah membuktikan perangkat yang dipakai aplikasi contoh dibaca dengan jalur **CH34x serial + Modbus RTU**, bukan paket polling 48-byte tersebut. Karena itu TX bulk OUT yang sukses di v1.5.0 tidak membuktikan bahwa permintaan yang dikirim adalah permintaan yang dimengerti meter.
 
-## Arsitektur
+v1.5.1 meniru alur yang terlihat di APK SIM_SAWIT:
 
-- Kotlin + AndroidX AppCompat / Material Components.
-- SQLite (`SQLiteOpenHelper`, schema v5) menyimpan profil lahan, pengukuran, kalibrasi, pengaturan, serta database referensi komoditas/SOP/rentang/model. Migrasi v5 mengisi ulang referensi tanpa menghapus data operasional (lahan, pengukuran, dan kalibrasi).
-- USB Host + transport WCH CH34x native yang dicocokkan dengan bytecode APK vendor: kontrol baud 9600 khusus, interface serial FF/01/02, 20 UsbRequest asinkron, Bulk OUT polling, dan pembacaan Soil Meter 8-in-1.
-- Halaman Pantau v1.5.0 memprioritaskan frame USB aktual yang segar dan menampilkan suhu tanah, kelembapan, serta fertility meter; halaman Ukur menampilkan delapan parameter USB secara langsung (N, P, K, pH, EC, suhu, kelembapan/AWC, fertility meter), diperbarui setiap respons serial; rekaman disimpan otomatis satu kali per menit saat lahan aktif dipilih.
-- Form kalibrasi v1.5.0 bersifat kontekstual: hanya kolom sesuai model yang dipilih ditampilkan (linear dua titik, buffer pH, PWP–FC, atau regresi+validasi).
-- Parsing protokol vendor dipisahkan di `SoilMeter8In1Protocol.kt`.
-- Logika interpretasi agronomi berada di `SoilScience.kt`.
-- Tidak meminta izin Internet dan tidak mengandalkan cloud, IndexedDB, localStorage, atau browser runtime.
+- Driver `usb-serial-for-android` (`Ch34xSerialDriver`) melalui `UsbSerialProber`.
+- Serial `9600 baud, 8 data bit, 1 stop bit, no parity`.
+- `DTR=true` dan `RTS=true` setelah port dibuka dan parameter serial ditetapkan.
+- TX dan RX dilakukan **berurutan pada satu worker serial** memakai `UsbSerialPort.write()` lalu `UsbSerialPort.read()`; tidak lagi memakai dua jalur USB mentah yang berjalan bersamaan.
+- Sebelum request: `purgeHwBuffers(true, true)`. Timeout tulis 700 ms; baca per potongan 180 ms selama jendela respons 1300 ms.
+- Request utama: unit 1, function `0x04`, register awal `0x0000`, jumlah 8 register; byte: `01 04 00 00 00 08 F1 CC`.
+- Fallback berurutan sama dengan APK contoh: FC04 split 4+4; FC03 full 8; FC03 split 4+4. Request FC03 full: `01 03 00 00 00 08 44 0C`.
+- Setiap respons diperiksa address, function, byte count dan CRC-16 Modbus sebelum delapan angka diterima.
 
-## Database komoditas dan model agronomi
+Pemetaan register yang digunakan APK contoh dan dipertahankan v1.5.1:
 
-Database native SQLite memuat sembilan profil komoditas, kelompok dosis SOP, jadwal kejadian sawit TBM, dosis TM mineral/gambut, meta produk pupuk, rentang klasifikasi, ambang AWC, radius dolomit dan parameter model. Model N-total, koreksi pupuk, substitusi NPK, dolomit piringan dan kalibrasi (dua titik, buffer pH, PWP–FC, regresi+validasi) dijelaskan di `docs/AGRONOMY_MODEL_REFERENCE.md`.
+| Register | Parameter | Skala |
+|---|---|---:|
+| `0x0000` | Kelembapan tanah | ÷10 (%) |
+| `0x0001` | Suhu tanah | ÷10 (°C) |
+| `0x0002` | EC | nilai register (µS/cm) |
+| `0x0003` | pH | ÷10 |
+| `0x0004` | N tersedia | nilai register |
+| `0x0005` | P | nilai register |
+| `0x0006` | K | nilai register |
+| `0x0007` | Fertility meter | nilai register |
 
-## USB Soil Meter 8-in-1
+Catatan: ini adalah interpretasi protokol APK SIM_SAWIT, bukan sertifikasi akurasi pengukuran laboratorium. N tetap diperlakukan sebagai N-tersedia sesuai model agronomi Soil-IntelliSense.
 
-Jalur USB dicocokkan secara langsung dengan `Soil_Detector_1.0.2-2(1).apk`: interface WCH `FF/01/02`, baud 9600 memakai control values `0xD982` dan `0x0004`, line format 8-N-1, control timeout 500 ms, 20 antrean `UsbRequest` berukuran 32 byte untuk RX melalui `requestWait()`, serta Bulk OUT timeout 10.000 ms. Perintah polling 48 byte dan payload balasan 19 byte mengikuti parser vendor. Ini bukan Modbus RTU; tidak ada alamat register. Rincian frame, offset dan skala ada di `docs/SOIL_METER_8IN1_USB_PROTOCOL.md`, sedangkan alur transport dan diagnostik dicatat di `docs/USB_VENDOR_MATCH_v1.5.0_ID.md`. Pengujian host-side belum menggantikan uji fisik pada sensor/ponsel yang sama.
+## Driver USB dan dependency
 
-## Data dan validasi
+- Library: `com.github.mik3y:usb-serial-for-android:3.12.0` melalui JitPack. Rilis 3.12.0 dipublikasikan 10 November 2026. Dokumentasi library menunjukkan alur prober → driver → port → setParameters → read/write serial. (Sumber: GitHub upstream dan rilis library.)
+- VID/PID dikenal: `1A86:7523`, `1A86:5523`, `1A86:5512`, `1A86:E010`. Default prober dipakai jika mengenali perangkat; dua PID tambahan tetap diarahkan ke driver CH34x eksplisit.
+- UI dan seluruh fitur non-USB tidak dirombak. Application ID tetap `id.ac.uns.soilintellisense` sehingga update mempertahankan identitas paket.
 
-Data lahan, pengukuran, raw frame, dan titik kalibrasi disimpan pada SQLite lokal perangkat. pH di luar 0–14 ditolak. N yang dibaca meter diperlakukan sebagai N-tersedia, dan interpretasi N-total menggunakan rasio 6,3% sesuai asumsi Soil-IntelliSense. Ekspor PDF dan CSV tersedia dari aplikasi.
+## Model agronomi dan fitur tetap
 
-## Build APK
+- SQLite lokal schema v5, data lahan, histori, kalibrasi, dan basis referensi komoditas/SOP tetap dipertahankan.
+- Model N-tersedia → estimasi N-total (fraksi 6,3%), klasifikasi unsur, koreksi rekomendasi pupuk, substitusi NPK, dan dolomit piringan tidak diubah.
+- Form kalibrasi kontekstual, kalibrasi nilai sensor, validasi pH 0–14, ekspor PDF/CSV, histori dan grafik tetap tersedia.
+- Data live diperbarui dari respons yang CRC-nya valid; otomatis disimpan maksimal satu kali per menit untuk lahan aktif.
 
-1. Buka proyek ini di Android Studio, atau unggah seluruh isi folder proyek ke repository GitHub.
-2. Pastikan JDK 17 dan Android SDK platform/build-tools 35 tersedia.
-3. Jalankan `python3 tools/preflight.py`, `python3 tools/test_agronomy.py`, `bash tools/test_soil_meter_protocol.sh`, dan `bash tools/test_sensor_calibration_math.sh` serta `bash tools/test_wch_usb_session.sh`.
-4. Build dengan `gradle :app:assembleDebug`, atau jalankan workflow **Build Soil-IntelliSense Android v1.5.0 (Full Native USB)** melalui GitHub Actions.
-5. Artifact APK bernama `Soil-IntelliSense Android v1.5.0.apk`.
+## Build
+
+1. Ekstrak overlay v1.5.1 ke root repository GitHub, izinkan replace file.
+2. Commit dan push ke `main`.
+3. Jalankan workflow **Build Soil-IntelliSense Android v1.5.1 (Modbus USB serial)**.
+4. Unduh artifact `Soil-IntelliSense-Android-v1.5.1` dan pasang APK yang dihasilkan.
+
+Perintah pengujian source:
+
+```bash
+python3 tools/preflight.py
+python3 tools/test_agronomy.py
+bash tools/test_soil_meter_protocol.sh
+bash tools/test_sensor_calibration_math.sh
+```
+
+## Status validasi dan batas pengujian
+
+Parser Modbus diuji lokal untuk frame FC04/FC03 21-byte, CRC, delapan register, data terfragmentasi, noise, respons split 4+4, dan batas pH. Pemeriksaan source, model agronomi, dan kalibrasi juga dijalankan.
+
+**APK Android belum berhasil dibangun di lingkungan ini** karena Android SDK/Gradle tidak tersedia. **Koneksi fisik dengan meter dan ponsel belum diverifikasi dari revisi sumber ini.** Keberhasilan hanya boleh dinyatakan setelah APK v1.5.1 terpasang dan diagnostik memperlihatkan Serial RX byte bertambah serta respons Modbus CRC valid terus bertambah. Jika RX tetap 0 setelah driver serial ini, berikutnya perlu mencatat VID/PID dan hasil request pada perangkat fisik, bukan mengubah register secara acak.
 
 ## Identitas paket
 
-- Display name: `Soil-IntelliSense`
 - Application ID / namespace: `id.ac.uns.soilintellisense`
-- Version: `1.5.0` (versionCode 155)
-
-Application ID tetap sama dengan native v1.4.2 agar instalasi Soil-IntelliSense yang sudah menggunakan ID tersebut dapat diperbarui. Instalasi dari paket lama dengan application ID berbeda harus diperlakukan sebagai migrasi aplikasi dan datanya tidak otomatis terbaca.
-
-## Batas pengujian
-
-Source statis dan uji decoder, kalibrasi, dan transport USB simulasi dapat dijalankan lewat perintah di atas. Build APK dan pengujian koneksi pada perangkat fisik memerlukan Android SDK, HP Android, kabel OTG, dan sensor USB yang sebenarnya. Decoder belum boleh dianggap tervalidasi secara hardware sampai pengukuran dibandingkan langsung dengan APK vendor pada sensor yang sama.
-
-
-## Kalibrasi sensor dan riwayat v1.5.0
-
-Setiap frame USB dikoreksi lebih dahulu melalui mesin kalibrasi yang sama untuk tampilan Pantau, Ukur, diagnostik, serta penyimpanan SQLite. Koreksi hanya berlaku di dalam rentang data kalibrasi dan ketika hasil masih berada pada batas fisik parameter; nilai di luar domain tidak diekstrapolasi dan ditandai sebagai nilai mentah. `raw_sensor_json` tetap menyimpan respons mentah, sedangkan `calibration_applied` mencatat field yang benar-benar dikoreksi. Riwayat menampilkan suhu tanah, kelembapan, dan indeks Fertility meter.
-
-
-## Riwayat perbaikan transport sebelum v1.5.0
-
-Versi v1.4.8 dan v1.4.9 telah memperbaiki enumerasi perangkat, pemilihan interface, diagnostik dan lifecycle worker. Namun transport RX-nya belum identik dengan APK vendor. v1.5.0 menyelesaikan perbedaan tersebut dengan nilai inisialisasi serial dan antrean UsbRequest yang terkonfirmasi dari bytecode vendor.
-
-
-## Transport vendor USB v1.5.0
-
-Worker TX timer dan worker RX `UsbRequest/requestWait` berjalan independen pada dua executor dan sama-sama terikat pada identitas sesi USB. Perintah pertama 48-byte dikirim segera, lalu setiap 1 detik dengan timeout 10 detik. Reader mengantrekan 20 request ×32 byte, mengumpulkan byte selesai, lalu langsung mengantrekan request kembali. Tombol `Kirim polling sekarang` tersedia di Ukur dan Sensor. Diagnostik melaporkan worker TX/RX terpisah, percobaan dan keberhasilan TX, hasil transfer, error, jumlah RX, HEX dan frame valid.
+- Display name: `Soil-IntelliSense`
+- Version: `1.5.1` (versionCode `156`)

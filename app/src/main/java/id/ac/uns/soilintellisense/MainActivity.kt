@@ -43,20 +43,19 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rawDataLabel: TextView
     private val mainHandler = Handler(Looper.getMainLooper())
     private val usbOpenExecutor = Executors.newSingleThreadExecutor()
-    private val usbReadExecutor = Executors.newCachedThreadPool()
-    private val usbWriteExecutor = Executors.newCachedThreadPool()
-    @Volatile private var usbRxWorkerSession: WchCh34xUsbSession? = null
-    @Volatile private var usbPollWorkerSession: WchCh34xUsbSession? = null
-    @Volatile private var usbSession: WchCh34xUsbSession? = null
+    private val usbReadExecutor = Executors.newSingleThreadExecutor()
+    @Volatile private var usbRxWorkerSession: Ch34xSerialSession? = null
+    @Volatile private var usbPollWorkerSession: Ch34xSerialSession? = null
+    @Volatile private var usbSession: Ch34xSerialSession? = null
     @Volatile private var activeUsbDeviceId: Int? = null
     @Volatile private var pendingUsbDevice: UsbDevice? = null
-    @Volatile private var usbConnected = false // true only after WCH interface is claimed and initialized
+    @Volatile private var usbConnected = false // true only after CH34x serial port is opened and configured
     private val usbOpening = AtomicBoolean(false)
     @Volatile private var usbStateMessage = "Belum ada perangkat USB yang terdeteksi."
     @Volatile private var usbDeviceInfo = ""
     @Volatile private var usbLastError = ""
     @Volatile private var usbPollAttempts = 0L
-    @Volatile private var usbTxPackets = 0L // successful full poll packets
+    @Volatile private var usbTxPackets = 0L // successful Modbus RTU serial requests
     @Volatile private var usbTxBytes = 0L
     @Volatile private var usbTxErrors = 0L
     @Volatile private var usbLastTxResult = 0
@@ -145,7 +144,7 @@ class MainActivity : AppCompatActivity() {
                 return
             }
             if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
-                setUsbState("Izin Android diberikan · membuka interface CH34x…")
+                setUsbState("Izin Android diberikan · membuka port serial CH34x…")
                 if (usbOpening.compareAndSet(false, true)) usbOpenExecutor.execute { openUsbDevice(device) }
             } else {
                 pendingUsbDevice = null
@@ -261,7 +260,7 @@ class MainActivity : AppCompatActivity() {
         splash.addView(label("Soil Intelligence", 17f, 0xFFE5F5E9.toInt(), false).apply { gravity = Gravity.CENTER })
         val gap = View(this); splash.addView(gap, LinearLayout.LayoutParams(1, dp(170)))
         splash.addView(label("Tanah Sehat,\nPanen Meningkat", 20f, 0xFFFFFFFF.toInt(), true).apply { gravity = Gravity.CENTER })
-        splash.addView(label("v1.5.0 · Native Android", 12f, 0xFFDCECE2.toInt(), false).apply {
+        splash.addView(label("v1.5.1 · Native Android", 12f, 0xFFDCECE2.toInt(), false).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(42), 0, 0)
         })
@@ -854,13 +853,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderSensor(body: LinearLayout) {
-        addPageIntro(body, "Sensor & Konektivitas", "USB OTG · Soil Meter 8-in-1 CH34x · protokol pembacaan dari Soil Detector 1.0.2-2.")
+        addPageIntro(body, "Sensor & Konektivitas", "USB OTG · CH34x USB-serial · Modbus RTU mengikuti pola baca SIM_SAWIT v1.5.31.")
         val sensor = card()
         sensor.addView(label("🔌  USB Soil Meter 8-in-1", 17f, TEXT, true))
         val hasRecentFrame = currentLiveSample() != null
         sensorUsbStatusLabel = label(usbStateMessage, 13f, if (hasRecentFrame) GREEN else 0xFFB36A17.toInt(), true)
         sensor.addView(sensorUsbStatusLabel)
-        sensor.addView(label("WCH CH34x native bulk USB · 9600 baud · 8 data bit · tanpa parity · 1 stop bit", 11f, MUTED, false))
+        sensor.addView(label("USB serial CH34x · 9600 baud · 8-N-1 · DTR/RTS aktif · Modbus RTU", 11f, MUTED, false))
         val devices = supportedSoilMeterDevices()
         if (devices.isEmpty()) {
             sensor.addView(label("Belum ada perangkat yang kompatibel. Sambungkan meter melalui kabel USB OTG; Android akan meminta izin akses saat perangkat ditemukan.", 12f, MUTED, false))
@@ -905,13 +904,13 @@ class MainActivity : AppCompatActivity() {
             parameterRow(measured, "EC", "${SoilScience.fmt(latest.ec)} µS/cm", "Pembacaan langsung dari meter")
             parameterRow(measured, "Suhu", "${SoilScience.fmt(latest.temperature, 1)} °C", "")
             parameterRow(measured, "Kelembapan", "${SoilScience.fmt(latest.moisture, 1)} %", "")
-            parameterRow(measured, "Fertility (meter)", SoilScience.fmt(latest.fertility), "Field vendor terpisah; bukan kelas kesuburan agronomi")
+            parameterRow(measured, "Fertility (meter)", SoilScience.fmt(latest.fertility), "Indeks meter terpisah; bukan kelas kesuburan agronomi")
         }
         body.addView(measured)
 
         val data = card(); data.addView(label("Diagnostik Frame USB", 15f, TEXT, true))
         rawDataLabel = label(rawHex, 11f, MUTED, false); data.addView(rawDataLabel)
-        data.addView(label("Perangkat dikenali otomatis dari VID/PID CH34x. Soil-IntelliSense mengirim perintah polling vendor 48-byte setiap 1 detik dan mengumpulkan payload respons 19-byte sesuai parser APK vendor. Sampel live diperbarui tiap respons; riwayat lokal disimpan maksimal satu kali per menit agar database tidak membengkak.", 11f, MUTED, false))
+        data.addView(label("Perangkat dikenali dari VID/PID CH34x dan dibuka melalui driver USB-serial. Soil-IntelliSense membaca register Modbus RTU unit 1 pada 9600 baud, 8-N-1: fungsi FC04 menjadi prioritas, FC03 sebagai fallback, dengan pemeriksaan CRC-16. Delapan register dipetakan ke kelembapan, suhu, EC, pH, N, P, K, dan indeks kesuburan. Sampel live diperbarui tiap respons; riwayat lokal disimpan maksimal satu kali per menit.", 11f, MUTED, false))
         body.addView(data)
         body.addView(actionButton("Input Pengukuran Manual") { if (db.activeFarm() == null) toast("Tambahkan lahan dahulu.") else showMeasurementDialog() })
     }
@@ -1196,7 +1195,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderAbout(body: LinearLayout) {
         addPageIntro(body, "Tentang Soil-IntelliSense", "Soil Intelligence")
-        val c = card(); c.addView(label("Soil-IntelliSense Native Android v1.5.0", 18f, GREEN, true)); c.addView(label("Aplikasi pemantauan kondisi tanah, interpretasi kesuburan, rekomendasi pemupukan, dan pencatatan pengukuran.", 13f, TEXT, false)); c.addView(label("Dibangun untuk mendukung pengamatan lapangan dan penyimpanan data lokal.", 12f, MUTED, false)); body.addView(c)
+        val c = card(); c.addView(label("Soil-IntelliSense Native Android v1.5.1", 18f, GREEN, true)); c.addView(label("Aplikasi pemantauan kondisi tanah, interpretasi kesuburan, rekomendasi pemupukan, dan pencatatan pengukuran.", 13f, TEXT, false)); c.addView(label("Dibangun untuk mendukung pengamatan lapangan dan penyimpanan data lokal.", 12f, MUTED, false)); body.addView(c)
     }
 
     private fun renderHelp(body: LinearLayout) {
@@ -1221,7 +1220,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(16), dp(20), dp(12), dp(12))
         }
         val top = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(10), dp(8), dp(20)); background = rounded(intArrayOf(0xFF0B8A53.toInt(), 0xFF087348.toInt()), 16) }
-        top.addView(label("❧  Soil-IntelliSense", 21f, 0xFFFFFFFF.toInt(), true)); top.addView(label("Native Android · v1.5.0", 11f, 0xFFDDF2E5.toInt(), false)); panel.addView(top)
+        top.addView(label("❧  Soil-IntelliSense", 21f, 0xFFFFFFFF.toInt(), true)); top.addView(label("Native Android · v1.5.1", 11f, 0xFFDDF2E5.toInt(), false)); panel.addView(top)
         val drawerItems = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val items = listOf(
             "⌂" to ("Beranda" to Screen.HOME), "◎" to ("Pengukuran" to Screen.MEASURE),
@@ -1654,20 +1653,20 @@ class MainActivity : AppCompatActivity() {
                 setUsbError("Gagal meminta izin USB: ${e.message ?: "Unknown error"}")
             }
         } else {
-            setUsbState("Izin USB sudah ada · membuka interface CH34x ($usbDeviceInfo)…")
+            setUsbState("Izin USB sudah ada · membuka port serial CH34x ($usbDeviceInfo)…")
             if (usbOpening.compareAndSet(false, true)) usbOpenExecutor.execute { openUsbDevice(device) }
         }
     }
 
     private fun openUsbDevice(device: UsbDevice) {
-        var opened: WchCh34xUsbSession? = null
+        var opened: Ch34xSerialSession? = null
         try {
             if (destroyed) return
             if (!isSupportedSoilMeter(device)) throw IllegalStateException("VID/PID bukan Soil Meter CH34x yang dikenali.")
             if (!usbManager.hasPermission(device)) throw IllegalStateException("Izin USB Android belum diberikan.")
             usbDeviceInfo = "VID %04X / PID %04X · %d interface".format(Locale.US, device.vendorId, device.productId, device.interfaceCount)
-            setUsbState("Izin diberikan · membuka perangkat dan mencari endpoint Bulk IN/OUT…")
-            opened = WchCh34xUsbSession.open(usbManager, device)
+            setUsbState("Izin diberikan · membuka perangkat dan mencari driver serial CH34x…")
+            opened = Ch34xSerialSession.open(usbManager, device)
             if (destroyed) { opened.close(); return }
 
             // Never carry a sample from the previous USB session into this new connection.
@@ -1683,7 +1682,7 @@ class MainActivity : AppCompatActivity() {
             activeUsbDeviceId = device.deviceId
             pendingUsbDevice = null
             usbConnected = true
-            setUsbState("Port CH34x terbuka dan terinisialisasi · mengirim polling vendor 48-byte, 9600 8-N-1.")
+            setUsbState("Port serial CH34x terbuka · 9600 8-N-1 · DTR/RTS aktif · siap membaca register Modbus.")
             mainHandler.post {
                 if (!destroyed) {
                     toast("Port USB Soil Meter terbuka. Menguji komunikasi sensor…")
@@ -1694,7 +1693,7 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) {
             try { opened?.close() } catch (_: Exception) {}
             pendingUsbDevice = null
-            setUsbError("Gagal membuka/inisialisasi CH34x: ${e.message ?: e.javaClass.simpleName}")
+            setUsbError("Gagal membuka/inisialisasi serial CH34x: ${e.message ?: e.javaClass.simpleName}")
             mainHandler.post { if (!destroyed) toast("USB terdeteksi, tetapi port serial gagal dibuka: ${e.message ?: "I/O error"}") }
             disconnectUsb(preserveError = true)
         } finally {
@@ -1703,121 +1702,104 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Start two independent workers, matching the vendor application architecture:
-     * a 1-second TimerTask writes the 48-byte poll, while a UsbRequest/requestWait
-     * reader continuously drains the 20-request IN queue. TX must never wait for RX.
+     * One serial worker owns BOTH write and read operations. The sample app uses
+     * UsbSerialPort.write()/read() sequentially; concurrent TX/RX on the same CH34x
+     * port would compete for its USB endpoints and can leave RX empty.
      */
-    private fun startUsbReading(session: WchCh34xUsbSession) {
+    private fun startUsbReading(session: Ch34xSerialSession) {
         if (!usbConnected || usbSession !== session || destroyed) return
-        usbManualPollRequested = false
+        if (usbPollWorkerSession === session && usbRxWorkerSession === session) return
 
-        if (usbRxWorkerSession !== session) {
-            usbRxWorkerSession = session
-            try {
-                usbReadExecutor.execute {
-                    val accumulator = SoilMeter8In1FrameAccumulator()
-                    try {
-                        while (usbRxWorkerSession === session && usbConnected && usbSession === session && !destroyed) {
-                            val chunk = session.readAsyncChunk()
-                            if (chunk == null) {
-                                if (usbRxWorkerSession === session && usbConnected && usbSession === session && !destroyed) {
-                                    throw java.io.IOException("UsbDeviceConnection.requestWait() mengembalikan null saat sesi masih aktif")
-                                }
+        usbManualPollRequested = false
+        usbRxWorkerSession = session
+        usbPollWorkerSession = session
+        setUsbState("PORT SERIAL SIAP · Modbus RTU 9600 8-N-1 · FC04 register 0x0000–0x0007.")
+        try {
+            usbReadExecutor.execute {
+                try {
+                    while (usbRxWorkerSession === session && usbConnected && usbSession === session && !destroyed) {
+                        usbPollAttempts++
+                        usbLastRxHex = "-"
+                        usbLastError = ""
+                        val result = try {
+                            session.readMeasurement(
+                                onTx = { request ->
+                                    usbTxPackets++
+                                    usbTxBytes += request.size.toLong()
+                                    usbLastTxResult = request.size
+                                    usbLastTxElapsed = SystemClock.elapsedRealtime()
+                                    usbTxErrors = 0L
+                                },
+                                onRx = { bytes ->
+                                    usbRxReads++
+                                    usbRxBytes += bytes.size.toLong()
+                                    usbLastRxElapsed = SystemClock.elapsedRealtime()
+                                    val chunkHex = bytes.joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }
+                                    usbLastRxHex = (if (usbLastRxHex == "-") chunkHex else "$usbLastRxHex $chunkHex").takeLast(520)
+                                },
+                                onTimeout = { usbReadTimeouts++ }
+                            )
+                        } catch (io: Exception) {
+                            usbTxErrors++
+                            usbLastTxResult = -1
+                            usbLastError = "Modbus serial I/O: ${io.javaClass.simpleName}: ${io.message ?: "I/O error"}"
+                            null
+                        }
+
+                        if (!usbConnected || usbSession !== session || destroyed) break
+                        if (result != null) {
+                            val sample = SoilMeter8In1Protocol.sampleFromRegisters(result.registers, result.rawFrames)
+                            if (sample != null) {
+                                usbValidFrames++
+                                usbBufferedBytes = 0
+                                usbDroppedBytes = 0L
+                                usbLastError = ""
+                                onSoilMeterSample(sample)
+                                usbStateMessage = "DATA LIVE · ${usbValidFrames} respons Modbus CRC valid · fungsi 0x%02X · 8 parameter terbaca.".format(result.functionCode)
+                            } else {
+                                usbStateMessage = "Respons register diterima tetapi pemetaan 8 parameter tidak valid."
+                            }
+                        } else {
+                            usbStateMessage = if (usbLastTxResult < 0) {
+                                "TX Modbus gagal pada port serial; periksa error terakhir dan koneksi USB."
+                            } else {
+                                "Request Modbus terkirim; belum ada respons CRC valid. Percobaan FC04 lalu FC03 dan baca blok 4+4."
+                            }
+                            if (usbLastRxHex == "-" && usbLastTxResult >= 0) {
+                                usbLastError = "Belum ada byte RX dari port serial setelah request dikirim."
+                            } else if (usbLastRxHex != "-" && usbLastError.isBlank()) {
+                                usbLastError = "Byte RX ada tetapi belum membentuk frame Modbus dengan CRC valid untuk delapan register."
+                            }
+                        }
+                        publishUsbDiagnostics()
+
+                        // Match sample's one-second polling cadence without blocking the UI thread.
+                        val sleepUntil = SystemClock.elapsedRealtime() + SoilMeter8In1Protocol.POLL_INTERVAL_MS
+                        while (usbConnected && usbSession === session && !destroyed &&
+                            !usbManualPollRequested && SystemClock.elapsedRealtime() < sleepUntil) {
+                            try { Thread.sleep(20L) } catch (_: InterruptedException) {
+                                Thread.currentThread().interrupt()
                                 break
                             }
-                            if (chunk.isEmpty()) continue
-                            usbRxReads++
-                            usbRxBytes += chunk.size.toLong()
-                            usbLastRxElapsed = SystemClock.elapsedRealtime()
-                            usbLastRxHex = chunk.joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }.take(520)
-                            val frames = accumulator.append(chunk, chunk.size)
-                            usbBufferedBytes = accumulator.bufferedBytes()
-                            usbDroppedBytes = accumulator.droppedBytes()
-                            if (frames.isNotEmpty()) {
-                                frames.forEach { frame ->
-                                    val sample = SoilMeter8In1Protocol.parseResponse(frame)
-                                    if (sample != null) {
-                                        usbValidFrames++
-                                        onSoilMeterSample(sample)
-                                    }
-                                }
-                                if (usbValidFrames > 0L) {
-                                    usbStateMessage = "DATA LIVE · ${usbValidFrames} frame valid · 8 parameter diterima dari UsbRequest."
-                                }
-                            } else if (usbRxBytes > 0L && usbValidFrames == 0L) {
-                                usbStateMessage = "RX ${usbRxBytes} byte diterima melalui UsbRequest, menunggu frame vendor 19-byte."
-                            }
-                            publishUsbDiagnostics()
                         }
-                    } catch (e: Exception) {
-                        if (usbConnected && usbSession === session && !destroyed) {
-                            usbLastError = "RX UsbRequest/requestWait: ${e.javaClass.simpleName}: ${e.message ?: "I/O error"}"
-                            setUsbError("Pembaca USB vendor berhenti: $usbLastError")
-                            mainHandler.post { if (!destroyed) toast("Pembacaan USB berhenti: ${e.message ?: "I/O error"}") }
-                            disconnectUsb(preserveError = true)
-                        }
-                    } finally {
-                        if (usbRxWorkerSession === session) usbRxWorkerSession = null
+                        if (usbManualPollRequested) usbManualPollRequested = false
                     }
-                }
-            } catch (e: Exception) {
-                usbRxWorkerSession = null
-                throw IllegalStateException("Gagal menjalankan reader UsbRequest vendor: ${e.message}", e)
-            }
-        }
-
-        if (usbPollWorkerSession !== session) {
-            usbPollWorkerSession = session
-            setUsbState("PORT USB SIAP · antrean RX 20×32 byte aktif · memulai polling vendor 48-byte tiap 1 detik.")
-            try {
-                usbWriteExecutor.execute {
-                    var nextPollAt = 0L // send the first request immediately, exactly like the vendor timer loop
-                    try {
-                        while (usbPollWorkerSession === session && usbConnected && usbSession === session && !destroyed) {
-                            val now = SystemClock.elapsedRealtime()
-                            val manual = usbManualPollRequested
-                            if (now >= nextPollAt || manual) {
-                                if (manual) usbManualPollRequested = false
-                                usbPollAttempts++
-                                val sent = try {
-                                    session.write(SoilMeter8In1Protocol.POLL_COMMAND, WchCh34xUsbSession.VENDOR_WRITE_TIMEOUT_MS)
-                                } catch (txError: Exception) {
-                                    usbLastError = "TX vendor bulk OUT: ${txError.javaClass.simpleName}: ${txError.message ?: "I/O error"}"
-                                    -1
-                                }
-                                usbLastTxResult = sent
-                                usbLastTxElapsed = SystemClock.elapsedRealtime()
-                                if (sent == SoilMeter8In1Protocol.POLL_COMMAND.size) {
-                                    if (usbLastError.startsWith("TX vendor bulk OUT:") || usbLastError.startsWith("TX polling gagal")) usbLastError = ""
-                                    usbTxPackets++
-                                    usbTxBytes += sent.toLong()
-                                    usbStateMessage = "POLLING VENDOR AKTIF · ${usbTxPackets} paket 48/48 byte terkirim · RX ${usbRxBytes} byte · frame valid ${usbValidFrames}."
-                                } else {
-                                    usbTxErrors++
-                                    if (!usbLastError.startsWith("TX vendor bulk OUT:")) {
-                                        usbLastError = "TX polling vendor gagal/tidak lengkap: hasil bulkTransfer=$sent, target=48 byte."
-                                    }
-                                    usbStateMessage = "POLLING GAGAL DIKIRIM · hasil TX $sent/48 byte · cek endpoint OUT."
-                                }
-                                publishUsbDiagnostics()
-                                nextPollAt = SystemClock.elapsedRealtime() + SoilMeter8In1Protocol.POLL_INTERVAL_MS
-                            }
-                            try { Thread.sleep(10L) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
-                        }
-                    } catch (e: Exception) {
-                        if (usbConnected && usbSession === session && !destroyed) {
-                            usbLastError = "TX polling vendor: ${e.javaClass.simpleName}: ${e.message ?: "I/O error"}"
-                            setUsbError("Pengiriman polling USB berhenti: $usbLastError")
-                            disconnectUsb(preserveError = true)
-                        }
-                    } finally {
-                        if (usbPollWorkerSession === session) usbPollWorkerSession = null
+                } catch (e: Exception) {
+                    if (usbConnected && usbSession === session && !destroyed) {
+                        usbLastError = "CH34x serial reader: ${e.javaClass.simpleName}: ${e.message ?: "I/O error"}"
+                        setUsbError("Pembacaan serial USB berhenti: $usbLastError")
+                        mainHandler.post { if (!destroyed) toast("Pembacaan serial USB berhenti: ${e.message ?: "I/O error"}") }
+                        disconnectUsb(preserveError = true)
                     }
+                } finally {
+                    if (usbRxWorkerSession === session) usbRxWorkerSession = null
+                    if (usbPollWorkerSession === session) usbPollWorkerSession = null
                 }
-            } catch (e: Exception) {
-                usbPollWorkerSession = null
-                throw IllegalStateException("Gagal menjalankan TimerTask polling vendor: ${e.message}", e)
             }
+        } catch (e: Exception) {
+            usbRxWorkerSession = null
+            usbPollWorkerSession = null
+            throw IllegalStateException("Gagal menjalankan pembaca CH34x serial: ${e.message}", e)
         }
     }
 
@@ -1830,15 +1812,15 @@ class MainActivity : AppCompatActivity() {
         if (usbPollWorkerSession !== session || usbRxWorkerSession !== session) {
             try {
                 startUsbReading(session)
-                toast("Worker RX UsbRequest dan polling vendor dimulai ulang.")
+                toast("Worker pembacaan Modbus serial dimulai ulang.")
             } catch (e: Exception) {
-                setUsbError("Gagal memulai worker USB vendor: ${e.message}")
+                setUsbError("Gagal memulai worker USB serial: ${e.message}")
             }
             return
         }
         usbManualPollRequested = true
-        setUsbState("POLLING MANUAL DIMINTA · perintah vendor 48-byte dikirim sekarang.")
-        toast("Perintah polling vendor dijadwalkan untuk segera dikirim.")
+        setUsbState("PEMBACAAN MANUAL DIMINTA · transaksi Modbus akan segera dijalankan.")
+        toast("Pembacaan register Modbus dijadwalkan.")
     }
 
     private fun currentLiveSample(): SoilMeter8In1Protocol.Sample? {
@@ -1855,14 +1837,14 @@ class MainActivity : AppCompatActivity() {
         return buildString {
             if (usbDeviceInfo.isNotBlank()) append("Perangkat: ").append(usbDeviceInfo).append('\n')
             append("Status: ").append(usbStateMessage).append('\n')
-            append("Worker polling vendor: ").append(if (usbPollWorkerSession != null) "AKTIF" else "TIDAK AKTIF").append('\n')
-            append("Reader UsbRequest: ").append(if (usbRxWorkerSession != null) "AKTIF · antrean 20×32 byte" else "TIDAK AKTIF").append('\n')
-            append("TX polling: ").append(usbPollAttempts).append(" percobaan · ").append(usbTxPackets).append(" sukses / ").append(usbTxBytes).append(" byte · gagal ").append(usbTxErrors).append(" · hasil terakhir ").append(usbLastTxResult).append(" · ").append(txAge).append('\n')
-            append("RX UsbRequest: ").append(usbRxReads).append(" completion / ").append(usbRxBytes).append(" byte · pool 20×32 byte · ").append(rxAge).append('\n')
-            append("Frame 19-byte valid: ").append(usbValidFrames).append(" · buffer: ").append(usbBufferedBytes).append(" byte · sinkronisasi terbuang: ").append(usbDroppedBytes).append(" byte")
+            append("Serial worker (TX/RX berurutan): ").append(if (usbPollWorkerSession != null && usbRxWorkerSession != null) "AKTIF" else "TIDAK AKTIF").append('\n')
+            append("Serial TX: ").append(usbPollAttempts).append(" siklus · ").append(usbTxPackets).append(" request sukses / ").append(usbTxBytes).append(" byte · gagal ").append(usbTxErrors).append(" · hasil terakhir ").append(usbLastTxResult).append(" byte · ").append(txAge).append('\n')
+            append("Serial RX: ").append(usbRxReads).append(" chunk / ").append(usbRxBytes).append(" byte · timeout ").append(usbReadTimeouts).append(" · ").append(rxAge).append('\n')
+            append("Respons Modbus CRC valid: ").append(usbValidFrames)
             if (usbLastRxHex != "-") append("\nRX terakhir (HEX): ").append(usbLastRxHex)
-            if (usbLastError.isNotBlank()) append("\nError: ").append(usbLastError)
-            append("\nPerintah vendor: 48 byte · respons vendor: 19 byte · bukan Modbus/register map.")
+            if (usbLastError.isNotBlank()) append("\nDiagnostik: ").append(usbLastError)
+            append("\nRequest utama: 01 04 00 00 00 08 F1 CC · fallback FC03: 01 03 00 00 00 08 44 0C")
+            append("\nSerial: 9600 baud · 8 data · 1 stop · parity none · DTR=ON · RTS=ON")
         }
     }
 
@@ -2062,7 +2044,7 @@ class MainActivity : AppCompatActivity() {
         destroyed = true; mainHandler.removeCallbacks(homeRefreshTick); disconnectUsb()
         try { unregisterReceiver(usbPermissionReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(usbEventReceiver) } catch (_: Exception) {}
-        usbOpenExecutor.shutdownNow(); usbReadExecutor.shutdownNow(); usbWriteExecutor.shutdownNow()
+        usbOpenExecutor.shutdownNow(); usbReadExecutor.shutdownNow()
         try { db.close() } catch (_: Exception) {}
         super.onDestroy()
     }
