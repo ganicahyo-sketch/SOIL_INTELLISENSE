@@ -1,4 +1,4 @@
-name: Build Soil-IntelliSense Android v1.5.1 (Modbus USB serial)
+name: Build Soil-IntelliSense Android v1.6.0
 
 on:
   push:
@@ -97,12 +97,13 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Run native source preflight and agronomy model tests
+      - name: Run native source, agronomy, and report archive tests
         shell: bash
         run: |
           set -euo pipefail
           python3 tools/preflight.py
           python3 tools/test_agronomy.py
+          python3 tools/test_report_archive.py
           kotlinc -version
           bash tools/test_soil_meter_protocol.sh
           bash tools/test_sensor_calibration_math.sh
@@ -132,8 +133,8 @@ jobs:
           grep -q "package: name='id.ac.uns.soilintellisense'" dist-badging.txt
           grep -Fq "application-label:'Soil-IntelliSense'" dist-badging.txt
           mkdir -p dist
-          cp "$APK" "dist/Soil-IntelliSense Android v1.5.2.apk"
-          sha256sum "dist/Soil-IntelliSense Android v1.5.2.apk" > dist/SHA256SUMS.txt
+          cp "$APK" "dist/Soil-IntelliSense Android v1.6.0.apk"
+          sha256sum "dist/Soil-IntelliSense Android v1.6.0.apk" > dist/SHA256SUMS.txt
           printf 'Gradle: %s\nAGP: 8.7.2\nKotlin: 2.1.21\nJDK: 17\nCompile SDK: %s\n' \
             "$GRADLE_VERSION" "$ANDROID_COMPILE_SDK" > dist/BUILD-INFO.txt
           ls -lh dist
@@ -141,7 +142,7 @@ jobs:
       - name: Upload native APK
         uses: actions/upload-artifact@v4
         with:
-          name: Soil-IntelliSense-Android-v1.5.2
+          name: Soil-IntelliSense-Android-v1.6.0
           path: dist/*
           if-no-files-found: error
           retention-days: 90
