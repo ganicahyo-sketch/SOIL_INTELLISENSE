@@ -3,7 +3,7 @@
 ## Fitur native yang dipertahankan
 
 - Kotlin Android Views, navigation drawer dan bottom navigation.
-- SQLite lokal schema v5: lahan, pengukuran, histori, kalibrasi, pengaturan dan data referensi komoditas/SOP.
+- SQLite lokal schema v6: lahan, pengukuran, histori, kalibrasi, pengaturan, arsip PDF, dan data referensi komoditas/SOP.
 - Interpretasi N-tersedia, estimasi N-total dengan rasio 6,3%, klasifikasi, rekomendasi pupuk tunggal/NPK, dolomit piringan, kalibrasi, PDF/CSV, grafik dan histori.
 - Tampilan layar tidak dirombak; perubahan terpusat pada jalur pembacaan meter USB 8-in-1 dan teks diagnostik pendukungnya.
 

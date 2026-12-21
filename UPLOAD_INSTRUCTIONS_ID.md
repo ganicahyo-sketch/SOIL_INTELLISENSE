@@ -1,10 +1,8 @@
-# Petunjuk menerapkan Soil-IntelliSense Android v1.5.1
+# Instruksi GitHub Overlay v1.6.0
+1. Unduh ZIP GitHub Overlay v1.6.0.
+2. Ekstrak seluruh isi ZIP ke root repository Soil-IntelliSense dan izinkan file yang sama ditimpa.
+3. Commit dan push ke branch `main`.
+4. Jalankan workflow `Build Soil-IntelliSense Android v1.6.0` melalui GitHub Actions.
+5. Unduh artifact `Soil-IntelliSense-Android-v1.6.0` setelah workflow berhasil.
 
-1. Ekstrak seluruh isi overlay v1.5.1 ke root repository GitHub `SOIL_INTELLISENSE`, pertahankan struktur folder dan izinkan file diperbarui.
-2. Commit dan push ke branch `main`.
-3. Jalankan workflow `Build Soil-IntelliSense Android v1.5.1 (Modbus USB serial)` pada GitHub Actions.
-4. Pastikan job test dan `:app:assembleDebug` berhasil.
-5. Unduh artifact `Soil-IntelliSense-Android-v1.5.1` dan instal APK hasil build.
-6. Sambungkan sensor menggunakan OTG; pada Diagnostik USB periksa Serial TX, Serial RX, HEX RX dan `Respons Modbus CRC valid`.
-
-APK belum dibangun di lingkungan pengembangan ini dan hardware belum diuji di sini. Jangan mengganti APK yang sedang digunakan sampai workflow selesai dan file APK berhasil dihasilkan.
+Catatan: perubahan schema v5 ke v6 bersifat aditif. Tetap buat backup database sebelum memasang versi baru.
