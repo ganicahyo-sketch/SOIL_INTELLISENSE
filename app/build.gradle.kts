@@ -11,8 +11,8 @@ android {
         applicationId = "id.ac.uns.soilintellisense"
         minSdk = 23
         targetSdk = 35
-        versionCode = 157
-        versionName = "1.5.2"
+        versionCode = 165
+        versionName = "1.6.0"
     }
 
     compileOptions {
@@ -34,6 +34,7 @@ android {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.core:core:1.15.0")
     implementation("androidx.activity:activity-ktx:1.10.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")

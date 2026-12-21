@@ -28,6 +28,11 @@ data class CalibrationRecord(
     val note: String = ""
 )
 
+data class SavedReport(
+    val id: Long = 0, val title: String, val farmName: String, val cropLabel: String,
+    val measuredAt: Long, val createdAt: Long, val filePath: String, val readingId: Long? = null
+)
+
 data class SoilReading(
     val id: Long = 0, val farmId: Long, val measuredAt: Long = System.currentTimeMillis(),
     val nitrogen: Double? = null, val phosphorus: Double? = null, val potassium: Double? = null,
@@ -42,7 +47,7 @@ data class SoilReading(
 class SoilIntelliSenseLocalDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
     companion object {
         private const val DB_NAME = "soil_intellisense_native.db"
-        private const val DB_VERSION = 5
+        private const val DB_VERSION = 6
         private const val TABLE_FARMS = "farms"
         private const val TABLE_READINGS = "readings"
         private const val TABLE_CALIBRATION = "calibration"
@@ -89,6 +94,7 @@ class SoilIntelliSenseLocalDb(context: Context) : SQLiteOpenHelper(context, DB_N
             training_json TEXT NOT NULL DEFAULT '[]', validation_json TEXT NOT NULL DEFAULT '[]',
             enabled INTEGER NOT NULL DEFAULT 1, note TEXT NOT NULL DEFAULT '')""")
         db.execSQL("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        createSavedReportsTable(db)
         db.execSQL("INSERT INTO settings(key,value) VALUES('database_mode','local_only')")
     }
 
@@ -125,6 +131,7 @@ class SoilIntelliSenseLocalDb(context: Context) : SQLiteOpenHelper(context, DB_N
             safeAddColumn(db, TABLE_CALIBRATION, "note TEXT NOT NULL DEFAULT ''")
             db.execSQL("UPDATE calibration SET slope=(value_high-value_low)/(raw_high-raw_low), intercept=value_low-((value_high-value_low)/(raw_high-raw_low))*raw_low, min_x=MIN(raw_low,raw_high), max_x=MAX(raw_low,raw_high) WHERE ABS(raw_high-raw_low)>0")
         }
+        if (oldVersion < 6) createSavedReportsTable(db)
         // v5 installs/refreshes the native crop, SOP, classification and model reference tables.
         // Operational farms, readings and calibrations are not dropped or rewritten.
         CropReferenceSeed.createTables(db)
@@ -183,6 +190,21 @@ class SoilIntelliSenseLocalDb(context: Context) : SQLiteOpenHelper(context, DB_N
         return writableDatabase.insertOrThrow(TABLE_READINGS, null, v)
     }
 
+    fun updateReading(r: SoilReading) {
+        require(r.id > 0) { "ID riwayat tidak valid." }
+        val values = ContentValues().apply {
+            put("farm_id", r.farmId); put("measured_at", r.measuredAt); putNullable("nitrogen", r.nitrogen)
+            putNullable("phosphorus", r.phosphorus); putNullable("potassium", r.potassium); putNullable("ph", r.ph)
+            putNullable("ec", r.ec); put("ec_unit", r.ecUnit); putNullable("moisture", r.moisture)
+            putNullable("temperature", r.temperature); putNullable("fertility", r.fertility); put("raw_frame", r.rawFrame)
+            put("note", r.note); put("source", r.source); putNullable("nitrogen_total_pct", r.nitrogenTotalPct)
+            put("p_method", r.pMethod); put("k_method", r.kMethod); put("ec_method", r.ecMethod)
+            putNullable("salinity", r.salinity); put("raw_sensor_json", r.rawSensorValues); put("calibration_applied", r.calibrationApplied)
+        }
+        val changed = writableDatabase.update(TABLE_READINGS, values, "id=?", arrayOf(r.id.toString()))
+        check(changed == 1) { "Riwayat tidak ditemukan atau gagal diperbarui." }
+    }
+
     fun readings(farmId: Long? = null, limit: Int = 500): List<SoilReading> {
         val sql = if (farmId == null) "SELECT * FROM readings ORDER BY measured_at DESC LIMIT ?" else "SELECT * FROM readings WHERE farm_id=? ORDER BY measured_at DESC LIMIT ?"
         val args = if (farmId == null) arrayOf(limit.toString()) else arrayOf(farmId.toString(), limit.toString())
@@ -190,6 +212,36 @@ class SoilIntelliSenseLocalDb(context: Context) : SQLiteOpenHelper(context, DB_N
     }
     fun latestReading(farmId: Long): SoilReading? = readings(farmId, 1).firstOrNull()
     fun deleteReading(id: Long) { writableDatabase.delete(TABLE_READINGS, "id=?", arrayOf(id.toString())) }
+
+
+    private fun createSavedReportsTable(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE IF NOT EXISTS saved_reports (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, farm_name TEXT NOT NULL,
+            crop_label TEXT NOT NULL, measured_at INTEGER NOT NULL, created_at INTEGER NOT NULL,
+            file_path TEXT NOT NULL, reading_id INTEGER)""")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_saved_reports_created ON saved_reports(created_at DESC)")
+    }
+
+    fun saveReport(report: SavedReport): Long {
+        val values = ContentValues().apply {
+            put("title", report.title); put("farm_name", report.farmName); put("crop_label", report.cropLabel)
+            put("measured_at", report.measuredAt); put("created_at", report.createdAt)
+            put("file_path", report.filePath); if (report.readingId == null) putNull("reading_id") else put("reading_id", report.readingId)
+        }
+        return writableDatabase.insertOrThrow("saved_reports", null, values)
+    }
+
+    fun savedReports(): List<SavedReport> = readableDatabase.rawQuery("SELECT * FROM saved_reports ORDER BY created_at DESC, id DESC", null).use { c ->
+        buildList { while (c.moveToNext()) add(SavedReport(
+            id=c.getLong(c.getColumnIndexOrThrow("id")), title=c.getString(c.getColumnIndexOrThrow("title")),
+            farmName=c.getString(c.getColumnIndexOrThrow("farm_name")), cropLabel=c.getString(c.getColumnIndexOrThrow("crop_label")),
+            measuredAt=c.getLong(c.getColumnIndexOrThrow("measured_at")), createdAt=c.getLong(c.getColumnIndexOrThrow("created_at")),
+            filePath=c.getString(c.getColumnIndexOrThrow("file_path")), readingId=if(c.isNull(c.getColumnIndexOrThrow("reading_id"))) null else c.getLong(c.getColumnIndexOrThrow("reading_id"))
+        )) }
+    }
+
+    fun updateSavedReportPath(id: Long, path: String) { writableDatabase.update("saved_reports", ContentValues().apply { put("file_path", path) }, "id=?", arrayOf(id.toString())) }
+    fun deleteSavedReport(id: Long) { writableDatabase.delete("saved_reports", "id=?", arrayOf(id.toString())) }
 
     fun saveCalibration(parameter: String, rawLow: Double, valueLow: Double, rawHigh: Double, valueHigh: Double, modelType: String = "linear-two-point", note: String = "") {
         require(rawHigh != rawLow) { "Titik kalibrasi sensor harus berbeda." }

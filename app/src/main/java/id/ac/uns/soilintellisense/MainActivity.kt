@@ -1,6 +1,8 @@
 package id.ac.uns.soilintellisense
 
 import android.app.PendingIntent
+import android.app.TimePickerDialog
+import android.app.DatePickerDialog
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -21,12 +23,14 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.*
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
+import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -37,6 +41,15 @@ class MainActivity : AppCompatActivity() {
     private enum class Screen { HOME, FARMS, MEASURE, ANALYSIS, DETAIL, COMPARE, SENSOR, HISTORY, REPORT, SETTINGS, ABOUT, HELP }
     private var screen = Screen.HOME
     private var historyFilter = "Semua"
+    private var historyFarmFilterId: Long? = null
+    private var historyFromDay: Long? = null
+    private var historyToDay: Long? = null
+    private var chartParameterFilter = "Semua 8 parameter"
+    private var chartFromDay: Long? = null
+    private var chartToDay: Long? = null
+    private var analysisReadingId: Long? = null
+    private var reportReadingId: Long? = null
+    private val selectedComparisonFarmIds = linkedSetOf<Long>()
     private lateinit var db: SoilIntelliSenseLocalDb
     private lateinit var usbManager: UsbManager
     private lateinit var rootFrame: FrameLayout
@@ -98,6 +111,29 @@ class MainActivity : AppCompatActivity() {
     }
     @Volatile private var lastSensorReceivedAtElapsed = 0L
     private var destroyed = false
+    private val backupCreateLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) runCatching {
+            db.close()
+            contentResolver.openOutputStream(uri)?.use { LocalDatabaseBackup.write(this, it) }
+                ?: error("Tidak dapat membuka file tujuan.")
+        }.onSuccess { toast("Backup database berhasil dibuat.") }
+            .onFailure { toast("Backup gagal: ${it.message}") }
+            .also { db = SoilIntelliSenseLocalDb(this) }
+    }
+    private val backupRestoreLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val confirm = androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle("Pulihkan database?")
+                .setMessage("Pemulihan akan mengganti seluruh data lokal saat ini (profil lahan, riwayat, dan kalibrasi) dengan isi backup. Buat backup kondisi sekarang terlebih dahulu jika masih diperlukan.")
+                .setNegativeButton("Batal", null)
+                .setPositiveButton("Pulihkan") { _, _ -> restoreDatabaseFrom(uri) }
+                .create()
+            confirm.show()
+        }
+    }
+    private val notificationPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted) toast("Izin notifikasi belum diberikan. Jadwal tetap tersimpan, tetapi pemberitahuan mungkin tidak tampil.")
+    }
 
     companion object {
         private const val ACTION_USB_PERMISSION = "id.ac.uns.soilintellisense.USB_PERMISSION.NATIVE"
@@ -181,6 +217,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         db = SoilIntelliSenseLocalDb(this)
+        SoilReminderScheduler.ensureChannel(this)
         usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
         registerUsbReceivers()
         window.statusBarColor = DARK_GREEN
@@ -260,13 +297,57 @@ class MainActivity : AppCompatActivity() {
         splash.addView(label("Soil Intelligence", 17f, 0xFFE5F5E9.toInt(), false).apply { gravity = Gravity.CENTER })
         val gap = View(this); splash.addView(gap, LinearLayout.LayoutParams(1, dp(170)))
         splash.addView(label("Tanah Sehat,\nPanen Meningkat", 20f, 0xFFFFFFFF.toInt(), true).apply { gravity = Gravity.CENTER })
-        splash.addView(label("v1.5.1 · Native Android", 12f, 0xFFDCECE2.toInt(), false).apply {
+        splash.addView(label("v1.6.0 · Native Android", 12f, 0xFFDCECE2.toInt(), false).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(42), 0, 0)
         })
         rootFrame.addView(splash, FrameLayout.LayoutParams(-1, -1))
-        mainHandler.postDelayed({ if (!destroyed) navigate(Screen.HOME) }, 850)
+        mainHandler.postDelayed({
+            if (!destroyed) {
+                navigate(Screen.HOME)
+                if (!getSharedPreferences("soil_intellisense_ui", MODE_PRIVATE).getBoolean("first_use_guide_seen", false)) {
+                    mainHandler.postDelayed({ if (!destroyed) showFirstUseGuide() }, 350)
+                }
+            }
+        }, 850)
     }
+
+    private fun showFirstUseGuide() {
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(4))
+        }
+        content.addView(label("1. Buat profil lahan", 14f, TEXT, true))
+        content.addView(label("Pilih komoditas, luas, umur tanaman, dan populasi tanaman.", 12f, MUTED, false))
+        content.addView(label("2. Ukur kondisi tanah", 14f, TEXT, true))
+        content.addView(label("Hubungkan Soil Meter melalui USB OTG atau masukkan hasil pengukuran secara manual/laboratorium.", 12f, MUTED, false))
+        content.addView(label("3. Periksa hasil dan rekomendasi", 14f, TEXT, true))
+        content.addView(label("Pilih data pengukuran pada Analisis & Pupuk, periksa dosis, lalu simpan laporan bila diperlukan.", 12f, MUTED, false))
+        content.addView(label("Catatan: data disimpan lokal di perangkat. Cadangkan data secara berkala melalui fitur ekspor yang tersedia.", 11f, 0xFF9A681E.toInt(), false))
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Selamat datang di Soil-IntelliSense")
+            .setView(content)
+            .setNegativeButton("Nanti", null)
+            .setPositiveButton("Mulai") { _, _ ->
+                val destination = if (db.farms().isEmpty()) Screen.FARMS else Screen.MEASURE
+                navigate(destination)
+            }
+            .setOnDismissListener { getSharedPreferences("soil_intellisense_ui", MODE_PRIVATE).edit().putBoolean("first_use_guide_seen", true).apply() }
+            .show()
+    }
+
+    private fun showDayPicker(initialDay: Long?, onPicked: (Long) -> Unit) {
+        val calendar = Calendar.getInstance().apply { timeInMillis = initialDay ?: System.currentTimeMillis() }
+        DatePickerDialog(this, { _, year, month, day ->
+            val chosen = Calendar.getInstance().apply {
+                set(Calendar.YEAR, year); set(Calendar.MONTH, month); set(Calendar.DAY_OF_MONTH, day)
+                set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            onPicked(chosen)
+        }, calendar.get(Calendar.YEAR), calendar.get(Calendar.MONTH), calendar.get(Calendar.DAY_OF_MONTH)).show()
+    }
+
+    private fun dayEnd(day: Long): Long = day + 24L * 60L * 60L * 1000L - 1L
 
     private fun navigate(next: Screen) {
         screen = next
@@ -314,12 +395,10 @@ class MainActivity : AppCompatActivity() {
             titleStack.addView(label("Soil Intelligence", 10f, MUTED, false))
             bar.addView(titleStack, LinearLayout.LayoutParams(0, -2, 1f))
             bar.addView(iconButton("♧", "Notifikasi") { toast("Belum ada notifikasi baru.") })
-            bar.addView(iconButton("☰", "Menu") { openDrawer() })
         } else {
             bar.addView(iconButton("‹", "Kembali") { onBackPressedDispatcher.onBackPressed() })
             val title = screenTitle()
             bar.addView(label(title, 18f, TEXT, true), LinearLayout.LayoutParams(0, -2, 1f))
-            bar.addView(iconButton("☰", "Menu") { openDrawer() })
         }
         return bar
     }
@@ -773,8 +852,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderAnalysis(body: LinearLayout) {
-        val farm=db.activeFarm(); val reading=farm?.let{db.latestReading(it.id)}
+        val selectedReading = analysisReadingId?.let { id -> db.readings(null, 1000).firstOrNull { it.id == id } }
+        val reading = selectedReading ?: db.activeFarm()?.let { db.latestReading(it.id) }
+        val farm = reading?.let { db.farm(it.farmId) } ?: db.activeFarm()
         addPageIntro(body,"Hasil Analisis Tanah",farm?.let{"${it.name} · ${SoilScience.cropLabel(it.cropCode,db)}"} ?: "Pilih lahan aktif terlebih dahulu.")
+        body.addView(actionButton(if (selectedReading != null) "Riwayat terpilih · ${formatDate(selectedReading.measuredAt)} · Ganti data" else "Pilih data dari Riwayat Pengukuran") { showAnalysisHistoryPicker() })
         if(farm==null){addEmpty(body,"Belum ada lahan aktif","Buat atau pilih profil lahan.");body.addView(actionButton("Buka Lahan"){navigate(Screen.FARMS)});return}
         if(reading==null){addEmpty(body,"Belum ada data analisis","Input pengukuran tanah untuk menampilkan kelas hara dan rekomendasi.");body.addView(actionButton("Input Pengukuran"){navigate(Screen.MEASURE)});return}
         addSection(body,"Hasil Analisis Tanah","Metode, satuan, dan asal data digunakan saat menentukan kelas")
@@ -808,8 +890,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderDetail(body: LinearLayout) {
-        val farm=db.activeFarm();val reading=farm?.let{db.latestReading(it.id)}
-        if(farm==null||reading==null){addEmpty(body,"Detail belum tersedia","Tambahkan lahan dan pengukuran terlebih dahulu.");return}
+        // Detail must use the same historical measurement selected in Analysis.
+        val selected = analysisReadingId?.let { id -> db.readings(null, 5000).firstOrNull { it.id == id } }
+        val reading = selected ?: db.activeFarm()?.let { db.latestReading(it.id) }
+        val farm = reading?.let { db.farm(it.farmId) } ?: db.activeFarm()
+        if (farm == null || reading == null) {
+            addEmpty(body,"Detail belum tersedia","Tambahkan lahan dan pengukuran terlebih dahulu.")
+            return
+        }
+        body.addView(label("Data acuan: ${formatDate(reading.measuredAt)} · ${if (reading.source.startsWith("usb", ignoreCase = true)) "USB OTG" else "Input tersimpan"}", 11f, MUTED, false))
         val rec=SoilScience.recommendation(farm,reading,db)
         val banner=ImageView(this).apply{setImageResource(R.drawable.coconut_banner);scaleType=ImageView.ScaleType.CENTER_CROP;background=rounded(intArrayOf(GREEN,0xFF1D8F5F.toInt()),16);clipToOutline=true}
         body.addView(banner,LinearLayout.LayoutParams(-1,dp(132)))
@@ -824,6 +913,7 @@ class MainActivity : AppCompatActivity() {
         rec?.factors?.let{fs->val c=card();c.addView(label("Rincian koreksi sensor",14f,TEXT,true));fs.forEach{parameterRow(c,it.element,"Ambang ${SoilScience.fmt(it.criticalValue)} · nilai ${SoilScience.fmt(it.sensorValue)}","Faktor ${SoilScience.fmt(it.factor*100,1)}% · turun ${SoilScience.fmt(it.reductionPct,1)}%")};body.addView(c)}
         addSection(body,"Cara Aplikasi","");val method=card();method.addView(label(rec?.method?:"Metode aplikasi belum tersedia.",13f,TEXT,false));body.addView(method)
         addSection(body,"Frekuensi & Waktu","");val schedule=card();schedule.addView(label(rec?.schedule?:"Belum ada rekomendasi jadwal.",13f,GREEN,true));body.addView(schedule)
+        if (rec != null) body.addView(actionButton("Buat Pengingat dari Jadwal Rekomendasi") { showSoilReminderDialog("Pemupukan ${farm.name}: ${rec.schedule}") })
         rec?.lime?.let{lime->val c=card();c.addView(label("Kalkulator Dolomit — Area Piringan",14f,TEXT,true));parameterRow(c,"Dosis", "${SoilScience.fmt(lime.kgPerTree,2)} kg/pohon", "${SoilScience.fmt(lime.kgPerHa,1)} kg/ha");parameterRow(c,"Total lahan","${SoilScience.fmt(lime.fieldKg,1)} kg","${SoilScience.fmt(farm.areaHa,2)} ha");parameterRow(c,"Geometri","r=${SoilScience.fmt(lime.radiusM,2)} m","${SoilScience.fmt(lime.areaM2,2)} m²/piringan");parameterRow(c,"Tanah dihitung","${SoilScience.fmt(lime.soilMassKg,1)} kg/piringan","Kedalaman ${SoilScience.fmt(lime.depthCm,0)} cm");parameterRow(c,"Parameter","pH target ${SoilScience.fmt(lime.targetPh,1)}","Buffer ${SoilScience.fmt(lime.bufferCapacity)} · BD ${SoilScience.fmt(lime.bulkDensity)} · CCE ${SoilScience.fmt(lime.cce)}%");c.addView(label(lime.note,11f,MUTED,false));body.addView(c)}
         rec?.warnings?.takeIf{it.isNotEmpty()}?.let{w->val c=card();c.addView(label("Peringatan",14f,0xFF9B641F.toInt(),true));w.forEach { warning -> c.addView(label("• $warning",11f,MUTED,false)) };body.addView(c)}
         rec?.let{val c=card();c.addView(label("Sumber SOP",13f,TEXT,true));c.addView(label(it.source,11f,MUTED,false));body.addView(c)}
@@ -831,25 +921,130 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderCompare(body: LinearLayout) {
-        val farm = db.activeFarm()
-        addPageIntro(body, "Grafik & Perbandingan", farm?.name ?: "Pilih lahan aktif")
-        val readings = farm?.let { db.readings(it.id, 40).reversed() } ?: emptyList()
-        val toggle = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        toggle.addView(actionButton("Tren pH") { render() }, LinearLayout.LayoutParams(0, -2, 1f))
-        toggle.addView(actionButton("Perbandingan") { navigate(Screen.HISTORY) }, LinearLayout.LayoutParams(0, -2, 1f))
-        body.addView(toggle)
-        val chartCard = card(); chartCard.addView(label("pH Tanah · riwayat pengukuran", 15f, TEXT, true))
-        if (readings.isEmpty()) chartCard.addView(label("Belum ada data untuk digrafikkan.", 12f, MUTED, false))
-        else chartCard.addView(SoilLineChart(this, readings))
-        body.addView(chartCard)
-        val recent = readings.lastOrNull()
-        val status = card(); status.addView(label("Status Kesuburan", 15f, TEXT, true))
-        if (recent == null) status.addView(label("Belum tersedia", 13f, MUTED, false)) else {
-            val classes = listOf(SoilScience.nitrogenClass(recent.nitrogen, db).label, SoilScience.phosphorusClass(recent.phosphorus, recent.pMethod, db).label, SoilScience.potassiumClass(recent.potassium, recent.kMethod, db).label)
-            status.addView(label("N: ${classes[0]}\nP: ${classes[1]}\nK: ${classes[2]}\npH: ${SoilScience.phClass(recent.ph, db).label}", 13f, TEXT, false))
+        val activeFarm = db.activeFarm()
+        val farms = db.farms()
+        addPageIntro(body, "Grafik & Perbandingan", activeFarm?.name ?: "Pilih lahan aktif")
+
+        val trendCard = card()
+        trendCard.addView(label("Grafik Tren Pengukuran", 15f, TEXT, true))
+        trendCard.addView(label("Pilih parameter dan rentang tanggal agar grafik lebih mudah dibaca. Semua parameter menggunakan skala masing-masing.", 11f, MUTED, false))
+        val chartOptions = listOf("Semua 8 parameter", "Kelembapan", "Suhu tanah", "EC", "pH", "N-tersedia", "Fosfor (P)", "Kalium (K)", "Indeks kesuburan meter")
+        val chartSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, chartOptions)
+            setSelection(chartOptions.indexOf(chartParameterFilter).coerceAtLeast(0))
+            onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+                override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    val chosen = chartOptions[position]
+                    if (chartParameterFilter != chosen) { chartParameterFilter = chosen; render() }
+                }
+            }
         }
-        body.addView(status)
-        body.addView(actionButton("Lihat Riwayat Pengukuran") { navigate(Screen.HISTORY) })
+        trendCard.addView(label("Parameter grafik", 11f, MUTED, true))
+        trendCard.addView(chartSpinner)
+        val dateActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        dateActions.addView(actionButton(chartFromDay?.let { "Dari ${SimpleDateFormat("d MMM yy", Locale("id", "ID")).format(Date(it))}" } ?: "Tanggal awal") {
+            showDayPicker(chartFromDay) { chartFromDay = it; if (chartToDay != null && chartToDay!! < it) chartToDay = it; render() }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        dateActions.addView(actionButton(chartToDay?.let { "Sampai ${SimpleDateFormat("d MMM yy", Locale("id", "ID")).format(Date(it))}" } ?: "Tanggal akhir") {
+            showDayPicker(chartToDay) { chartToDay = it; if (chartFromDay != null && it < chartFromDay!!) chartFromDay = it; render() }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        trendCard.addView(dateActions)
+        if (chartFromDay != null || chartToDay != null) trendCard.addView(actionButton("Reset rentang tanggal") { chartFromDay = null; chartToDay = null; render() })
+        val readings = activeFarm?.let { db.readings(it.id, 5000).filter { r -> (chartFromDay == null || r.measuredAt >= chartFromDay!!) && (chartToDay == null || r.measuredAt <= dayEnd(chartToDay!!)) }.takeLast(40).reversed() } ?: emptyList()
+        if (readings.isEmpty()) trendCard.addView(label("Tidak ada data pada rentang tanggal ini. Ubah rentang atau simpan pengukuran baru.", 12f, MUTED, false))
+        else trendCard.addView(SoilEightParameterChart(this, readings, chartParameterFilter))
+        trendCard.addView(label("Menampilkan ${readings.size} rekaman${if (activeFarm != null) " dari ${activeFarm.name}" else ""}.", 10f, MUTED, false))
+        body.addView(trendCard)
+
+        addSection(body, "Perbandingan Antar-Lahan", "Pilih minimal dua lahan yang terdaftar pada aplikasi/pemilik yang sama.")
+        if (selectedComparisonFarmIds.size < 2 && farms.size >= 2) {
+            val defaults = buildList {
+                activeFarm?.let { add(it) }
+                farms.filter { it.id != activeFarm?.id }.firstOrNull()?.let { add(it) }
+            }
+            if (defaults.size >= 2) {
+                selectedComparisonFarmIds.clear()
+                selectedComparisonFarmIds.addAll(defaults.map { it.id })
+            }
+        }
+        body.addView(actionButton("Pilih Lahan yang Dibandingkan (${selectedComparisonFarmIds.size})") {
+            showComparisonFarmPicker(farms)
+        })
+        if (farms.size < 2) {
+            addEmpty(body, "Belum cukup lahan untuk dibandingkan", "Tambahkan minimal dua profil lahan pada menu Lahan. Perbandingan hanya dilakukan antar-lahan dalam data pemilik yang sama pada perangkat ini.")
+        } else {
+            val compared = farms.filter { it.id in selectedComparisonFarmIds }
+            if (compared.size < 2) {
+                addEmpty(body, "Pilih minimal dua lahan", "Gunakan tombol pilih lahan di atas untuk menentukan lahan yang akan dibandingkan.")
+            } else {
+                val latestByFarm = compared.associateWith { db.latestReading(it.id) }
+                val info = card()
+                info.addView(label("Lahan yang dibandingkan: ${compared.size}", 14f, TEXT, true))
+                compared.forEach { farm ->
+                    val reading = latestByFarm[farm]
+                    info.addView(label("• ${farm.name} · ${farm.areaHa} ha · ${SoilScience.cropLabel(farm.cropCode, db)}", 12f, TEXT, false))
+                    info.addView(label(if (reading == null) "Belum ada pengukuran tersimpan" else "Pengukuran terbaru: ${formatDate(reading.measuredAt)}", 10f, MUTED, false))
+                }
+                val comparisonDates = latestByFarm.values.filterNotNull().map { it.measuredAt }.distinct()
+                if (comparisonDates.size > 1) info.addView(label("Catatan: tanggal pengukuran antar-lahan berbeda. Perbandingan ini menggambarkan rekaman terbaru masing-masing lahan, bukan pengukuran serentak.", 10f, 0xFF9A681E.toInt(), false))
+                body.addView(info)
+
+                data class CompareParameter(val title: String, val unit: String, val value: (SoilReading) -> Double?)
+                val parameters = listOf(
+                    CompareParameter("Kelembapan", "%", { it.moisture }),
+                    CompareParameter("Suhu tanah", "°C", { it.temperature }),
+                    CompareParameter("EC", "µS/cm", { it.ecAsMicroSiemens() }),
+                    CompareParameter("pH", "", { it.ph }),
+                    CompareParameter("N-tersedia", "mg/kg", { it.nitrogen }),
+                    CompareParameter("Fosfor (P)", "mg/kg", { it.phosphorus }),
+                    CompareParameter("Kalium (K)", "mg/kg", { it.potassium }),
+                    CompareParameter("Indeks kesuburan meter", "indeks", { it.fertility })
+                )
+                parameters.forEach { parameter ->
+                    val c = card()
+                    c.addView(label(parameter.title, 14f, TEXT, true))
+                    compared.forEach { farm ->
+                        val reading = latestByFarm[farm]
+                        val raw = reading?.let { parameter.value(it) }
+                        val valid = raw?.takeIf { it.isFinite() && (parameter.title != "pH" || it in 0.0..14.0) }
+                        val value = valid?.let { "${SoilScience.fmt(it, 2)} ${parameter.unit}".trim() } ?: "Belum tersedia"
+                        c.addView(label(farm.name, 11f, MUTED, true))
+                        c.addView(label(value, 14f, if (valid == null) MUTED else GREEN, true))
+                    }
+                    body.addView(c)
+                }
+            }
+        }
+    }
+
+    private fun showComparisonFarmPicker(farms: List<FarmRecord>) {
+        if (farms.size < 2) {
+            toast("Tambahkan minimal dua lahan terlebih dahulu.")
+            return
+        }
+        val names = farms.map { farm -> "${farm.name} · ${SoilScience.cropLabel(farm.cropCode, db)} · ${SoilScience.fmt(farm.areaHa, 2)} ha" }.toTypedArray()
+        val checked = BooleanArray(farms.size) { i -> farms[i].id in selectedComparisonFarmIds }
+        if (selectedComparisonFarmIds.isEmpty()) {
+            db.activeFarm()?.let { active ->
+                farms.indexOfFirst { it.id == active.id }.takeIf { it >= 0 }?.let { checked[it] = true }
+            }
+        }
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Pilih lahan untuk dibandingkan")
+            .setMultiChoiceItems(names, checked) { _, which, isChecked -> checked[which] = isChecked }
+            .setNegativeButton("Batal", null)
+            .setPositiveButton("Bandingkan") { _, _ ->
+                val chosen = farms.indices.filter { checked[it] }.map { farms[it].id }
+                if (chosen.size < 2) {
+                    toast("Pilih minimal dua lahan untuk perbandingan.")
+                } else {
+                    selectedComparisonFarmIds.clear()
+                    selectedComparisonFarmIds.addAll(chosen)
+                    render()
+                }
+            }
+            .show()
     }
 
     private fun renderSensor(body: LinearLayout) {
@@ -1083,20 +1278,53 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderHistory(body: LinearLayout) {
-        val farm = db.activeFarm()
-        addPageIntro(body, "Riwayat Pengukuran", farm?.name ?: "Semua lahan")
+        val allFarms = db.farms()
+        val activeFarm = db.activeFarm()
+        addPageIntro(body, "Riwayat Pengukuran", "Filter berdasarkan lahan, parameter, dan tanggal.")
+        val farmLabels = listOf("Semua lahan") + allFarms.map { "${it.name} · ${SoilScience.cropLabel(it.cropCode, db)}" }
+        val farmIds = listOf<Long?>(null) + allFarms.map { it.id }
+        val farmSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, farmLabels)
+            setSelection(farmIds.indexOf(historyFarmFilterId).coerceAtLeast(0))
+            onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+                override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    val selectedId = farmIds[position]
+                    if (historyFarmFilterId != selectedId) { historyFarmFilterId = selectedId; render() }
+                }
+            }
+        }
+        body.addView(label("Pilih lahan", 11f, MUTED, true))
+        body.addView(farmSpinner)
         val filters = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         listOf("Semua", "NPK", "pH", "EC").forEach { f ->
             filters.addView(actionButton(if (historyFilter == f) "● $f" else f) { historyFilter = f; render() }, LinearLayout.LayoutParams(0, -2, 1f))
         }
         body.addView(filters)
-        val records = db.readings(farm?.id, 250).filter { r -> when (historyFilter) {
-            "NPK" -> r.nitrogen != null || r.phosphorus != null || r.potassium != null
-            "pH" -> r.ph != null
-            "EC" -> r.ec != null
-            else -> true
-        } }
-        if (records.isEmpty()) addEmpty(body, "Belum ada riwayat", "Simpan pengukuran untuk melihat riwayat pada perangkat ini.")
+        val dateActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        dateActions.addView(actionButton(historyFromDay?.let { "Dari ${SimpleDateFormat("d MMM yy", Locale("id", "ID")).format(Date(it))}" } ?: "Tanggal awal") {
+            showDayPicker(historyFromDay) { historyFromDay = it; if (historyToDay != null && historyToDay!! < it) historyToDay = it; render() }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        dateActions.addView(actionButton(historyToDay?.let { "Sampai ${SimpleDateFormat("d MMM yy", Locale("id", "ID")).format(Date(it))}" } ?: "Tanggal akhir") {
+            showDayPicker(historyToDay) { historyToDay = it; if (historyFromDay != null && it < historyFromDay!!) historyFromDay = it; render() }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        body.addView(dateActions)
+        if (historyFarmFilterId != null || historyFromDay != null || historyToDay != null || historyFilter != "Semua") {
+            body.addView(actionButton("Reset semua filter") {
+                historyFarmFilterId = null; historyFromDay = null; historyToDay = null; historyFilter = "Semua"; render()
+            })
+        }
+        val records = db.readings(historyFarmFilterId, 5000).filter { r ->
+            val matchesParameter = when (historyFilter) {
+                "NPK" -> r.nitrogen != null || r.phosphorus != null || r.potassium != null
+                "pH" -> r.ph != null
+                "EC" -> r.ec != null
+                else -> true
+            }
+            matchesParameter && (historyFromDay == null || r.measuredAt >= historyFromDay!!) && (historyToDay == null || r.measuredAt <= dayEnd(historyToDay!!))
+        }
+        body.addView(label("${records.size} pengukuran ditemukan", 11f, MUTED, true))
+        if (records.isEmpty()) addEmpty(body, "Tidak ada riwayat sesuai filter", "Ubah pilihan lahan, parameter, atau rentang tanggal.")
         records.forEach { r ->
             val recordFarm = db.farm(r.farmId)
             val c = card()
@@ -1104,31 +1332,154 @@ class MainActivity : AppCompatActivity() {
             c.addView(label(recordFarm?.name ?: "Lahan dihapus", 11f, MUTED, false))
             c.addView(label("N:${SoilScience.fmt(r.nitrogen)}  P:${SoilScience.fmt(r.phosphorus)}  K:${SoilScience.fmt(r.potassium)}", 12f, TEXT, true))
             c.addView(label("pH:${SoilScience.fmt(r.ph, 2)}  EC:${SoilScience.fmt(r.ec)} ${if (r.ecUnit == "ds") "dS/m" else "µS/cm"}", 12f, MUTED, false))
-            c.addView(label(
-                "Suhu tanah: ${SoilScience.fmt(r.temperature, 1)} °C  ·  Kelembapan: ${SoilScience.fmt(r.moisture, 1)} %",
-                11f, TEXT, false
-            ))
+            c.addView(label("Suhu tanah: ${SoilScience.fmt(r.temperature, 1)} °C  ·  Kelembapan: ${SoilScience.fmt(r.moisture, 1)} %", 11f, TEXT, false))
             c.addView(label("Fertility meter: ${SoilScience.fmt(r.fertility, 0)} (indeks alat)", 11f, MUTED, false))
-            if (r.calibrationApplied.isNotBlank()) {
-                c.addView(label("Kalibrasi diterapkan: ${r.calibrationApplied}", 10f, GREEN, false))
-            } else if (r.source.contains("usb-soil-meter-8in1")) {
-                c.addView(label("Tidak ada parameter yang dikoreksi pada rekaman ini.", 10f, MUTED, false))
-            }
+            if (r.calibrationApplied.isNotBlank()) c.addView(label("Kalibrasi diterapkan: ${r.calibrationApplied}", 10f, GREEN, false))
+            else if (r.source.contains("usb-soil-meter-8in1")) c.addView(label("Tidak ada parameter yang dikoreksi pada rekaman ini.", 10f, MUTED, false))
             c.addView(label(r.source.uppercase(Locale.ROOT), 9f, GREEN, true))
+            val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            actions.addView(actionButton("✎ Edit") { showReadingEditDialog(r) }, LinearLayout.LayoutParams(0, -2, 1f))
+            actions.addView(actionButton("Hapus") {
+                androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Hapus riwayat?")
+                    .setMessage("Data pengukuran ${formatDate(r.measuredAt)} akan dihapus permanen.")
+                    .setNegativeButton("Batal", null)
+                    .setPositiveButton("Hapus") { _, _ -> db.deleteReading(r.id); if (analysisReadingId == r.id) analysisReadingId = null; toast("Riwayat dihapus."); render() }
+                    .show()
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            c.addView(actions)
             body.addView(c)
         }
-        body.addView(actionButton("＋ Tambah Pengukuran") { if (farm == null) toast("Pilih lahan dahulu.") else showMeasurementDialog() })
+        body.addView(actionButton("＋ Tambah Pengukuran") { if (activeFarm == null) toast("Pilih lahan dahulu.") else navigate(Screen.MEASURE) })
+    }
+
+    private fun showAnalysisHistoryPicker() {
+        val records = db.readings(null, 500)
+        if (records.isEmpty()) { toast("Belum ada data pengukuran pada riwayat."); return }
+        val labels = records.map { r ->
+            val farmName = db.farm(r.farmId)?.name ?: "Lahan dihapus"
+            "${formatDate(r.measuredAt)} · $farmName · pH ${SoilScience.fmt(r.ph, 2)} · N ${SoilScience.fmt(r.nitrogen)}"
+        }.toTypedArray()
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Pilih data riwayat untuk analisis pupuk")
+            .setItems(labels) { _, which -> analysisReadingId = records[which].id; render() }
+            .setNegativeButton("Batal", null).show()
+    }
+
+    private fun showReadingEditDialog(existing: SoilReading) {
+        val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(4), dp(18), 0) }
+        fun edit(title: String, value: Double?, allowNegative: Boolean = false): EditText {
+            container.addView(label(title, 11f, MUTED, true))
+            return EditText(this).apply {
+                setSingleLine(true); textSize = 14f; setText(value?.toString() ?: "")
+                inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL or if (allowNegative) android.text.InputType.TYPE_NUMBER_FLAG_SIGNED else 0
+                container.addView(this)
+            }
+        }
+        val n = edit("N tersedia (mg/kg)", existing.nitrogen)
+        val p = edit("P (mg/kg)", existing.phosphorus)
+        val k = edit("K (mg/kg)", existing.potassium)
+        val ph = edit("pH (0–14)", existing.ph)
+        val ec = edit("EC (${if (existing.ecUnit == "ds") "dS/m" else "µS/cm"})", existing.ec)
+        val moisture = edit("Kelembapan (%)", existing.moisture)
+        val temperature = edit("Suhu tanah (°C)", existing.temperature, true)
+        val fertility = edit("Fertility meter", existing.fertility)
+        val note = EditText(this).apply { hint = "Catatan"; setText(existing.note); textSize = 14f; container.addView(this) }
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Edit data pengukuran")
+            .setView(ScrollView(this).apply { addView(container) })
+            .setNegativeButton("Batal", null)
+            .setPositiveButton("Simpan") { _, _ ->
+                fun number(v: EditText) = v.text.toString().trim().replace(',', '.').takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+                val newPh = number(ph)
+                if (newPh != null && newPh !in 0.0..14.0) { toast("pH harus berada pada rentang 0–14."); return@setPositiveButton }
+                val farm = db.farm(existing.farmId)
+                if (farm == null) { toast("Lahan asal data tidak ditemukan."); return@setPositiveButton }
+                val updated = existing.copy(nitrogen=number(n), phosphorus=number(p), potassium=number(k), ph=newPh, ec=number(ec), moisture=number(moisture), temperature=number(temperature), fertility=number(fertility), note=note.text.toString())
+                db.updateReading(updated)
+                toast("Riwayat berhasil diperbarui.")
+                render()
+            }.show()
     }
 
     private fun renderReport(body: LinearLayout) {
-        addPageIntro(body, "Laporan", "Laporan hasil analisis, rekomendasi pupuk, dan riwayat pengukuran.")
-        val farm = db.activeFarm(); val reading = farm?.let { db.latestReading(it.id) }
-        if (farm == null || reading == null) addEmpty(body, "Data laporan belum tersedia", "Pilih lahan dengan hasil pengukuran tersimpan.")
-        else {
-            body.addView(actionButton("Simpan Laporan PDF") { saveReportPdf(farm, reading, SoilScience.recommendation(farm, reading, db)) })
-            body.addView(actionButton("Ekspor Riwayat CSV") { exportCsv() })
+        addPageIntro(body, "Laporan", "Buat laporan PDF, lalu buka kembali atau hapus dari arsip laporan tersimpan.")
+        val records = db.readings(null, 5000)
+        if (records.isNotEmpty()) {
+            val selected = reportReadingId?.let { id -> records.firstOrNull { it.id == id } }
+                ?: records.firstOrNull().also { reportReadingId = it?.id }
+            val farm = selected?.let { db.farm(it.farmId) }
+            if (selected != null && farm != null) {
+                val selection = card()
+                selection.addView(label("DATA SUMBER LAPORAN", 12f, MUTED, true))
+                selection.addView(label(farm.name, 16f, TEXT, true))
+                selection.addView(label("${SoilScience.cropLabel(farm.cropCode, db)} · ${formatDate(selected.measuredAt)}", 12f, MUTED, false))
+                selection.addView(label("pH ${SoilScience.fmt(selected.ph, 2)} · EC ${SoilScience.fmt(selected.ec)} ${if (selected.ecUnit == "ds") "dS/m" else "µS/cm"}", 12f, TEXT, false))
+                body.addView(selection)
+                body.addView(actionButton("Pilih Lahan / Tanggal Pengukuran") { showReportReadingPicker() })
+                body.addView(actionButton("Buat & Simpan Laporan PDF") { saveReportPdf(farm, selected, SoilScience.recommendation(farm, selected, db)) })
+            } else addEmpty(body, "Data pengukuran tidak tersedia", "Pilih pengukuran lain dari riwayat.")
+        } else {
+            addEmpty(body, "Data laporan belum tersedia", "Simpan pengukuran terlebih dahulu melalui menu Pengukuran.")
         }
-        body.addView(actionButton("Buka Riwayat") { navigate(Screen.HISTORY) })
+        body.addView(actionButton("Ekspor Semua Riwayat CSV") { exportCsv() })
+
+        val archive = card()
+        archive.addView(label("ARSIP LAPORAN TERSIMPAN", 15f, TEXT, true))
+        val saved = db.savedReports()
+        archive.addView(label("${saved.size} laporan tersimpan di perangkat ini", 11f, MUTED, false))
+        if (saved.isEmpty()) {
+            archive.addView(label("Laporan PDF yang dibuat akan otomatis muncul di sini dan dapat dibuka kembali.", 12f, MUTED, false))
+        } else saved.forEach { report ->
+            val item = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), dp(10), dp(10), dp(10)); background = rounded(intArrayOf(0xFFF5F8F4.toInt(), 0xFFF5F8F4.toInt()), 10) }
+            item.addView(label(report.title, 13f, TEXT, true))
+            item.addView(label("${report.farmName} · ${report.cropLabel}", 11f, MUTED, false))
+            item.addView(label("Pengukuran ${formatDate(report.measuredAt)} · dibuat ${formatDate(report.createdAt)}", 10f, MUTED, false))
+            val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            actions.addView(actionButton("Buka / Review PDF") { openSavedReport(report) }, LinearLayout.LayoutParams(0, -2, 1f))
+            actions.addView(actionButton("Hapus") { confirmDeleteSavedReport(report) }, LinearLayout.LayoutParams(0, -2, 1f))
+            item.addView(actions)
+            archive.addView(item)
+            val gap = View(this); archive.addView(gap, LinearLayout.LayoutParams(1, dp(7)))
+        }
+        body.addView(archive)
+    }
+
+    private fun openSavedReport(report: SavedReport) {
+        val file = File(report.filePath)
+        if (!file.isFile) { toast("File PDF tidak ditemukan. Hapus arsip yang rusak atau buat laporan baru."); return }
+        try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            val view = Intent(Intent.ACTION_VIEW).apply { setDataAndType(uri, "application/pdf"); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            startActivity(Intent.createChooser(view, "Review laporan Soil-IntelliSense"))
+        } catch (e: Exception) { toast("Tidak ada aplikasi pembaca PDF atau file tidak dapat dibuka: ${e.message}") }
+    }
+
+    private fun confirmDeleteSavedReport(report: SavedReport) {
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Hapus laporan tersimpan?")
+            .setMessage("${report.title}\nFile PDF dan catatan arsip laporan ini akan dihapus. Data pengukuran asli tidak terpengaruh.")
+            .setNegativeButton("Batal", null)
+            .setPositiveButton("Hapus") { _, _ ->
+                try { File(report.filePath).delete() } catch (_: Exception) {}
+                db.deleteSavedReport(report.id)
+                toast("Laporan dihapus dari arsip.")
+                render()
+            }.show()
+    }
+
+    private fun showReportReadingPicker() {
+        val records = db.readings(null, 5000)
+        if (records.isEmpty()) { toast("Belum ada data pengukuran untuk laporan."); return }
+        val labels = records.map { reading ->
+            val farmName = db.farm(reading.farmId)?.name ?: "Lahan dihapus"
+            "${farmName} · ${formatDate(reading.measuredAt)} · pH ${SoilScience.fmt(reading.ph, 2)}"
+        }.toTypedArray()
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Pilih pengukuran untuk laporan PDF")
+            .setItems(labels) { _, which -> reportReadingId = records[which].id; render() }
+            .setNegativeButton("Batal", null)
+            .show()
     }
 
     private fun renderSettings(body: LinearLayout) {
@@ -1176,8 +1527,26 @@ class MainActivity : AppCompatActivity() {
         val data = card()
         data.addView(label("DATABASE & PRIVASI", 15f, TEXT, true))
         data.addView(label("Data lahan, pengukuran, dan kalibrasi tersimpan pada SQLite lokal di perangkat ini. Tidak ada sinkronisasi atau database cloud.", 12f, MUTED, false))
-        data.addView(actionButton("Ekspor Riwayat CSV") { exportCsv() })
+        data.addView(actionButton("Buat Backup Database (.zip)") {
+            backupCreateLauncher.launch("Soil-IntelliSense_Backup_${SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())}.zip")
+        })
+        data.addView(actionButton("Pulihkan dari Backup (.zip)") {
+            backupRestoreLauncher.launch(arrayOf("application/zip", "application/octet-stream", "application/x-zip-compressed"))
+        })
+        data.addView(label("Backup mencakup profil lahan, seluruh pengukuran, kalibrasi, pengaturan lokal, dan referensi agronomi. File diperiksa checksum dan integritas SQLite sebelum pemulihan.", 11f, MUTED, false))
         body.addView(data)
+
+        val reminder = card()
+        reminder.addView(label("PENGINGAT KEGIATAN KEBUN", 15f, TEXT, true))
+        val reminderAt = db.setting("reminder_at").toLongOrNull() ?: 0L
+        val reminderMessage = db.setting("reminder_message", "Jadwal pemupukan")
+        reminder.addView(label(if (reminderAt > System.currentTimeMillis()) "Terjadwal: ${SimpleDateFormat("dd MMM yyyy, HH:mm", Locale("id", "ID")).format(Date(reminderAt))} · $reminderMessage" else "Belum ada pengingat aktif.", 12f, MUTED, false))
+        reminder.addView(actionButton("Atur Pengingat Pemupukan / Kegiatan") { showSoilReminderDialog() })
+        if (reminderAt > System.currentTimeMillis()) reminder.addView(actionButton("Batalkan Pengingat") {
+            SoilReminderScheduler.cancel(this); render(); toast("Pengingat dibatalkan.")
+        })
+        reminder.addView(label("Pengingat disimpan secara lokal dan dijadwalkan ulang setelah perangkat dinyalakan kembali. Waktu notifikasi mengikuti kebijakan hemat baterai Android.", 11f, MUTED, false))
+        body.addView(reminder)
 
         val validation = card()
         validation.addView(label("VALIDASI DATA pH", 15f, TEXT, true))
@@ -1193,9 +1562,88 @@ class MainActivity : AppCompatActivity() {
         body.addView(actionButton("Tentang Aplikasi") { navigate(Screen.ABOUT) })
     }
 
+    private fun restoreDatabaseFrom(uri: Uri) {
+        var helperClosed = false
+        var rollbackReady = false
+        var candidate: File? = null
+        runCatching {
+            val input = contentResolver.openInputStream(uri) ?: error("Tidak dapat membaca file backup.")
+            candidate = input.use { LocalDatabaseBackup.validateAndExtract(this, it) }
+            val target = getDatabasePath("soil_intellisense_native.db")
+            target.parentFile?.mkdirs()
+            val rollback = File(target.parentFile, target.name + ".rollback")
+            val staged = File(target.parentFile, target.name + ".restore")
+            rollback.delete(); staged.delete()
+            db.close(); helperClosed = true
+            try {
+                File(target.parentFile, target.name + "-wal").delete()
+                File(target.parentFile, target.name + "-shm").delete()
+                File(target.parentFile, target.name + "-journal").delete()
+                if (target.exists()) {
+                    check(target.renameTo(rollback)) { "Database lama tidak dapat diamankan; pemulihan dibatalkan." }
+                    rollbackReady = true
+                }
+                candidate!!.copyTo(staged, overwrite = true)
+                check(staged.renameTo(target)) { "File database hasil backup tidak dapat dipasang." }
+                db = SoilIntelliSenseLocalDb(this); helperClosed = false
+                db.readableDatabase // open and run idempotent reference seed
+                db.farms(); db.calibrations()
+                LocalDatabaseBackup.restoreSavedReportFiles(this, candidate!!, db)
+                SoilReminderScheduler.restoreAfterBoot(this)
+                rollback.delete(); candidate!!.delete()
+                File(candidate!!.parentFile, "restore-manifest.json").delete()
+                File(candidate!!.parentFile, "reports").deleteRecursively()
+                "Database berhasil dipulihkan. Lahan: ${db.farms().size}, kalibrasi: ${db.calibrations().size}."
+            } catch (failure: Exception) {
+                if (!helperClosed) db.close()
+                staged.delete()
+                if (rollbackReady && rollback.exists()) {
+                    target.delete()
+                    check(rollback.renameTo(target)) { "Pemulihan gagal dan database lama tidak dapat dikembalikan: ${failure.message}" }
+                }
+                db = SoilIntelliSenseLocalDb(this); helperClosed = false
+                db.readableDatabase
+                throw failure
+            }
+        }.onSuccess { message -> render(); toast(message) }
+            .onFailure {
+                if (helperClosed) { db = SoilIntelliSenseLocalDb(this); db.readableDatabase }
+                candidate?.delete()
+                File(cacheDir, "soil-restore/restore-manifest.json").delete()
+                File(cacheDir, "soil-restore/reports").deleteRecursively()
+                toast("Pemulihan dibatalkan: ${it.message}")
+            }
+    }
+
+    private fun showSoilReminderDialog(defaultMessage: String = "Jadwal pemupukan lahan") {
+        val now = Calendar.getInstance()
+        DatePickerDialog(this, { _, year, month, day ->
+            val date = Calendar.getInstance().apply { set(year, month, day) }
+            TimePickerDialog(this, { _, hour, minute ->
+                date.set(Calendar.HOUR_OF_DAY, hour); date.set(Calendar.MINUTE, minute); date.set(Calendar.SECOND, 0); date.set(Calendar.MILLISECOND, 0)
+                if (date.timeInMillis <= System.currentTimeMillis()) { toast("Waktu pengingat harus lebih besar dari waktu sekarang."); return@TimePickerDialog }
+                val field = EditText(this).apply { setText(defaultMessage); hint = "Contoh: Pemupukan kelapa sawit Blok A" }
+                androidx.appcompat.app.AlertDialog.Builder(this)
+                    .setTitle("Keterangan pengingat")
+                    .setView(field)
+                    .setNegativeButton("Batal", null)
+                    .setPositiveButton("Simpan") { _, _ ->
+                        val message = field.text.toString().trim().ifBlank { "Jadwal pemupukan / kegiatan kebun" }
+                        SoilReminderScheduler.schedule(this, date.timeInMillis, message)
+                        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                        render(); toast("Pengingat disimpan: ${SimpleDateFormat("dd MMM yyyy, HH:mm", Locale("id", "ID")).format(date.time)}")
+                    }.show()
+            }, now.get(Calendar.HOUR_OF_DAY), now.get(Calendar.MINUTE), true).show()
+        }, now.get(Calendar.YEAR), now.get(Calendar.MONTH), now.get(Calendar.DAY_OF_MONTH)).apply {
+            datePicker.minDate = System.currentTimeMillis()
+        }.show()
+    }
+
     private fun renderAbout(body: LinearLayout) {
         addPageIntro(body, "Tentang Soil-IntelliSense", "Soil Intelligence")
-        val c = card(); c.addView(label("Soil-IntelliSense Native Android v1.5.1", 18f, GREEN, true)); c.addView(label("Aplikasi pemantauan kondisi tanah, interpretasi kesuburan, rekomendasi pemupukan, dan pencatatan pengukuran.", 13f, TEXT, false)); c.addView(label("Dibangun untuk mendukung pengamatan lapangan dan penyimpanan data lokal.", 12f, MUTED, false)); body.addView(c)
+        val c = card(); c.addView(label("Soil-IntelliSense Native Android v1.6.0", 18f, GREEN, true)); c.addView(label("Aplikasi pemantauan kondisi tanah, interpretasi kesuburan, rekomendasi pemupukan, dan pencatatan pengukuran.", 13f, TEXT, false)); c.addView(label("Dibangun untuk mendukung pengamatan lapangan dan penyimpanan data lokal.", 12f, MUTED, false)); body.addView(c)
     }
 
     private fun renderHelp(body: LinearLayout) {
@@ -1220,7 +1668,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(16), dp(20), dp(12), dp(12))
         }
         val top = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(10), dp(8), dp(20)); background = rounded(intArrayOf(0xFF0B8A53.toInt(), 0xFF087348.toInt()), 16) }
-        top.addView(label("❧  Soil-IntelliSense", 21f, 0xFFFFFFFF.toInt(), true)); top.addView(label("Native Android · v1.5.1", 11f, 0xFFDDF2E5.toInt(), false)); panel.addView(top)
+        top.addView(label("❧  Soil-IntelliSense", 21f, 0xFFFFFFFF.toInt(), true)); top.addView(label("Native Android · v1.6.0", 11f, 0xFFDDF2E5.toInt(), false)); panel.addView(top)
         val drawerItems = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val items = listOf(
             "⌂" to ("Beranda" to Screen.HOME), "◎" to ("Pengukuran" to Screen.MEASURE),
@@ -1902,47 +2350,152 @@ class MainActivity : AppCompatActivity() {
     } catch (_: Exception) { null }
 
     private fun saveReportPdf(farm: FarmRecord, reading: SoilReading, rec: SoilScience.Recommendation?) {
+        val createdAt = System.currentTimeMillis()
+        val crop = SoilScience.cropLabel(farm.cropCode, db)
+        val reportTitle = "Laporan Analisis Tanah - ${farm.name}"
+        val safeFarm = farm.name.replace(Regex("[^A-Za-z0-9_-]+"), "_").take(32).ifBlank { "Lahan" }
+        val file = File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: filesDir,
+            "Soil_IntelliSense_${safeFarm}_${reading.measuredAt}_${createdAt}.pdf")
+        val document = android.graphics.pdf.PdfDocument()
         try {
-            val document = android.graphics.pdf.PdfDocument()
-            val pageInfo = android.graphics.pdf.PdfDocument.PageInfo.Builder(595, 842, 1).create()
-            val page = document.startPage(pageInfo)
-            val canvas = page.canvas
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF14251B.toInt(); textSize = 12f }
-            var y = 52f
-            fun line(text: String, size: Float = 12f, bold: Boolean = false) {
-                paint.textSize = size; paint.typeface = if (bold) Typeface.create(Typeface.DEFAULT, Typeface.BOLD) else Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-                canvas.drawText(text.take(84), 42f, y, paint); y += size + 11f
-                if (y > 790f) y = 790f
+            file.parentFile?.mkdirs()
+            val regular = Typeface.createFromAsset(assets, "fonts/liberation_sans_regular.ttf")
+            val bold = Typeface.createFromAsset(assets, "fonts/liberation_sans_bold.ttf")
+            val pageWidth = 595; val pageHeight = 842
+            val margin = 42f; val contentWidth = pageWidth - margin * 2
+            var pageNumber = 0
+            var page: android.graphics.pdf.PdfDocument.Page? = null
+            var canvas: Canvas? = null
+            var y = 0f
+            val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF26332B.toInt(); textSize = 11f; typeface = regular }
+            val boldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF183B28.toInt(); textSize = 11f; typeface = bold }
+            val mutedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF65736A.toInt(); textSize = 9f; typeface = regular }
+            val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF176B3A.toInt(); textSize = 14f; typeface = bold }
+            val headerBoldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF183B28.toInt(); textSize = 9f; typeface = bold }
+            val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFDCE6DE.toInt(); strokeWidth = 1f }
+            val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFEAF3EC.toInt() }
+
+            fun beginPage() {
+                pageNumber++
+                val info = android.graphics.pdf.PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create()
+                page = document.startPage(info); canvas = page!!.canvas
+                canvas!!.drawRect(0f, 0f, pageWidth.toFloat(), 8f, Paint().apply { color = 0xFF176B3A.toInt() })
+                canvas!!.drawText("SOIL-INTELLISENSE", margin, 30f, headerBoldPaint)
+                canvas!!.drawText("LAPORAN ANALISIS TANAH", pageWidth - margin - 145f, 30f, mutedPaint)
+                canvas!!.drawLine(margin, 42f, pageWidth - margin, 42f, linePaint)
+                y = 66f
             }
-            paint.color = GREEN; line("Soil-IntelliSense · Laporan Analisis Tanah", 20f, true); paint.color = TEXT
-            line("Lahan: ${farm.name}"); line("Komoditas: ${SoilScience.cropLabel(farm.cropCode, db)} · umur ${SoilScience.fmt(farm.plantAge)} tahun"); line("Tanggal: ${formatDate(reading.measuredAt)}")
-            y += 10f; line("HASIL PENGUKURAN", 15f, true)
+            fun finishPage() {
+                val c = canvas ?: return
+                c.drawLine(margin, 805f, pageWidth - margin, 805f, linePaint)
+                c.drawText("Soil-IntelliSense · Dokumen analisis untuk referensi pengelolaan lahan", margin, 821f, mutedPaint)
+                val pageText = "Halaman $pageNumber"
+                c.drawText(pageText, pageWidth - margin - mutedPaint.measureText(pageText), 821f, mutedPaint)
+                document.finishPage(page!!); page = null; canvas = null
+            }
+            fun ensureSpace(height: Float) { if (y + height > 785f) { finishPage(); beginPage() } }
+            fun wrapped(text: String, paint: Paint = bodyPaint, indent: Float = 0f, lineGap: Float = 5f) {
+                val value = text.ifBlank { "-" }
+                var offset = 0
+                while (offset < value.length) {
+                    val available = value.substring(offset)
+                    val count = paint.breakText(available, true, contentWidth - indent, null).coerceAtLeast(1)
+                    val piece = available.substring(0, count).trimEnd()
+                    ensureSpace(paint.textSize + lineGap)
+                    canvas!!.drawText(piece, margin + indent, y, paint)
+                    y += paint.textSize + lineGap
+                    offset += count
+                    while (offset < value.length && value[offset].isWhitespace()) offset++
+                }
+            }
+            fun section(title: String) {
+                ensureSpace(34f)
+                y += 6f
+                canvas!!.drawRoundRect(margin, y - 14f, pageWidth - margin, y + 8f, 4f, 4f, accentPaint)
+                wrapped(title.uppercase(Locale("id", "ID")), boldPaint)
+                y += 4f
+            }
+            fun field(labelText: String, value: String) {
+                val paint = bodyPaint
+                val prefix = "$labelText: "
+                ensureSpace(18f)
+                canvas!!.drawText(prefix, margin, y, boldPaint)
+                val words = value.ifBlank { "-" }
+                val firstWidth = contentWidth - boldPaint.measureText(prefix)
+                val firstCount = paint.breakText(words, true, firstWidth, null).coerceAtLeast(1)
+                canvas!!.drawText(words.substring(0, firstCount), margin + boldPaint.measureText(prefix), y, paint)
+                y += 16f
+                var offset = firstCount
+                while (offset < words.length) {
+                    while (offset < words.length && words[offset].isWhitespace()) offset++
+                    if (offset >= words.length) break
+                    val count = paint.breakText(words.substring(offset), true, contentWidth - 12f, null).coerceAtLeast(1)
+                    ensureSpace(16f)
+                    canvas!!.drawText(words.substring(offset, offset + count), margin + 12f, y, paint)
+                    y += 16f; offset += count
+                }
+            }
+
+            beginPage()
+            wrapped("LAPORAN ANALISIS TANAH", titlePaint, lineGap = 7f)
+            wrapped("Soil-IntelliSense · ${formatDate(createdAt)}", mutedPaint)
+            y += 8f
+            section("1. Identitas lahan dan pengukuran")
+            field("Nama lahan", farm.name)
+            field("Komoditas", crop)
+            field("Umur tanaman", "${SoilScience.fmt(farm.plantAge, 1)} tahun · fase ${farm.phase}")
+            field("Luas lahan", "${SoilScience.fmt(farm.areaHa, 2)} ha")
+            field("Populasi tanaman", "${SoilScience.fmt(farm.population, 0)} tanaman")
+            field("Tanggal pengukuran", formatDate(reading.measuredAt))
+            field("Sumber data", if (reading.source.equals("usb", true)) "USB Soil Meter 8-in-1" else "Input manual")
+            section("2. Hasil pengukuran dan interpretasi")
             val nAssessment = SoilScience.nitrogenAssessment(reading, db)
-            line("N-tersedia: ${SoilScience.fmt(nAssessment.availableMgKg)} mg/kg · ${nAssessment.classLabel}")
-            line("Estimasi N-total: ${SoilScience.fmt(nAssessment.estimatedTotalPct,4)}% · ${nAssessment.note}")
-            line("P: ${SoilScience.fmt(reading.phosphorus)} mg/kg · ${SoilScience.phosphorusClass(reading.phosphorus, reading.pMethod, db).label}")
-            line("K: ${SoilScience.fmt(reading.potassium)} mg/kg · ${SoilScience.potassiumClass(reading.potassium, reading.kMethod, db).label}")
-            line("pH: ${SoilScience.fmt(reading.ph, 2)} · ${SoilScience.phClass(reading.ph, db).label}")
-            line("EC: ${SoilScience.fmt(reading.ec)} ${if (reading.ecUnit == "ds") "dS/m" else "µS/cm"}")
-            if (reading.fertility != null) line("Fertility meter: ${SoilScience.fmt(reading.fertility)} (nilai sensor terpisah)")
-            y += 10f; line("REKOMENDASI PUPUK", 15f, true)
-            if (rec == null) line("SOP untuk fase/umur ini belum tersedia.") else {
-                rec.products.forEach { line("${it.name}: ${SoilScience.fmt(it.gramsPerTreeYear)} g/pohon/tahun") }
-                line("Metode: ${rec.method}"); line("Jadwal: ${rec.schedule}")
-                line("Dolomit: ${rec.dolomiteKgPerTree?.let { "${SoilScience.fmt(it, 2)} kg/pohon" } ?: "pH belum tersedia"}")
-                line("Sumber: ${rec.source}")
+            field("Kelembapan tanah", "${SoilScience.fmt(reading.moisture, 1)} %")
+            field("Suhu tanah", "${SoilScience.fmt(reading.temperature, 1)} °C")
+            field("N-tersedia", "${SoilScience.fmt(nAssessment.availableMgKg)} mg/kg · ${nAssessment.classLabel}")
+            field("Estimasi N-total", "${SoilScience.fmt(nAssessment.estimatedTotalPct, 4)} % · ${nAssessment.note}")
+            field("Fosfor (P)", "${SoilScience.fmt(reading.phosphorus)} mg/kg · ${SoilScience.phosphorusClass(reading.phosphorus, reading.pMethod, db).label}")
+            field("Kalium (K)", "${SoilScience.fmt(reading.potassium)} mg/kg · ${SoilScience.potassiumClass(reading.potassium, reading.kMethod, db).label}")
+            field("pH tanah", "${SoilScience.fmt(reading.ph, 2)} · ${SoilScience.phClass(reading.ph, db).label}")
+            field("EC", "${SoilScience.fmt(reading.ec)} ${if (reading.ecUnit == "ds") "dS/m" else "µS/cm"} · ${SoilScience.ecClass(reading, db).label}")
+            if (reading.fertility != null) field("Indeks kesuburan meter", "${SoilScience.fmt(reading.fertility)} (indikator bawaan alat; terpisah dari klasifikasi laboratorium)")
+            section("3. Rekomendasi pemupukan")
+            if (rec == null) {
+                wrapped("Rekomendasi SOP untuk komoditas/fase tanaman ini belum tersedia.")
+            } else {
+                wrapped("Dosis pupuk berikut merupakan rekomendasi tahunan berdasarkan SOP dan penyesuaian hasil pengukuran.")
+                rec.products.forEachIndexed { index, product -> field("${index + 1}. ${product.name}", "${SoilScience.fmt(product.gramsPerTreeYear)} g/pohon/tahun") }
+                field("Metode aplikasi", rec.method)
+                field("Jadwal aplikasi", rec.schedule)
+                field("Dolomit", rec.dolomiteKgPerTree?.let { "${SoilScience.fmt(it, 2)} kg/pohon (asumsi aplikasi piringan)" } ?: "Tidak dihitung karena data pH tidak tersedia")
+                field("Acuan", rec.source)
             }
-            y += 10f; line("Catatan: rekomendasi sensor bersifat indikatif dan bukan pengganti uji tanah/daun.", 9f)
-            document.finishPage(page)
-            val dir = getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: filesDir
-            dir.mkdirs()
-            val file = File(dir, "Soil_IntelliSense_${System.currentTimeMillis()}.pdf")
-            FileOutputStream(file).use { document.writeTo(it) }; document.close()
-            toast("PDF tersimpan: ${file.absolutePath}")
-            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
-            val share = Intent(Intent.ACTION_SEND).apply { type = "application/pdf"; putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            startActivity(Intent.createChooser(share, "Bagikan laporan Soil-IntelliSense"))
-        } catch (e: Exception) { toast("Gagal membuat PDF: ${e.message}") }
+            section("4. Catatan dan batas interpretasi")
+            wrapped(reading.note.ifBlank { "Tidak ada catatan lapangan." })
+            wrapped("Hasil sensor N, P, K dan EC bersifat indikatif. Rekomendasi ini merupakan alat bantu pengelolaan, bukan pengganti analisis laboratorium tanah/daun dan verifikasi agronomis.")
+            wrapped("Estimasi N-total menggunakan asumsi fraksi N-tersedia sebesar 6,3% dari N-total (N-total = N-tersedia / 0,063).")
+            y += 12f
+            wrapped("Disusun otomatis oleh Soil-IntelliSense", mutedPaint)
+            finishPage()
+            FileOutputStream(file).use { document.writeTo(it) }
+            document.close()
+            db.saveReport(SavedReport(
+                title = reportTitle, farmName = farm.name, cropLabel = crop,
+                measuredAt = reading.measuredAt, createdAt = createdAt,
+                filePath = file.absolutePath, readingId = reading.id.takeIf { it > 0L }
+            ))
+            toast("Laporan otomatis tersimpan di Arsip Laporan.")
+            render()
+            runCatching {
+                val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+                val share = Intent(Intent.ACTION_SEND).apply { type = "application/pdf"; putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                startActivity(Intent.createChooser(share, "Bagikan laporan Soil-IntelliSense"))
+            }.onFailure { toast("Laporan sudah tersimpan. PDF dapat dibuka kembali dari Arsip Laporan.") }
+        } catch (e: Exception) {
+            try { document.close() } catch (_: Exception) {}
+            if (file.exists() && db.savedReports().none { it.filePath == file.absolutePath }) file.delete()
+            toast("Gagal membuat atau menyimpan PDF: ${e.message}")
+        }
     }
 
     private fun exportCsv() {
@@ -2050,38 +2603,80 @@ class MainActivity : AppCompatActivity() {
     }
 }
 
-/** Lightweight native Canvas chart, so the application does not need a web chart library. */
-private class SoilLineChart(context: Context, private val records: List<SoilReading>) : View(context) {
+/** Normalize stored EC values to µS/cm before cross-record charting/comparison. */
+private fun SoilReading.ecAsMicroSiemens(): Double? = ec?.let { value ->
+    if (ecUnit.equals("ds", ignoreCase = true)) value * 1000.0 else value
+}
+
+/** Native Canvas small-multiple chart: all eight meter parameters, each with its own unit and scale. */
+private class SoilEightParameterChart(context: Context, private val records: List<SoilReading>, selectedParameter: String = "Semua 8 parameter") : View(context) {
+    private data class Series(val title: String, val unit: String, val color: Int, val value: (SoilReading) -> Double?, val valid: (Double) -> Boolean = { it.isFinite() })
+    private val series = listOf(
+        Series("Kelembapan", "%", 0xFF078B57.toInt(), { it.moisture }),
+        Series("Suhu tanah", "°C", 0xFFE07832.toInt(), { it.temperature }),
+        Series("EC", "µS/cm", 0xFF2878B8.toInt(), { it.ecAsMicroSiemens() }),
+        Series("pH", "pH", 0xFF8756B5.toInt(), { it.ph }, { it in 0.0..14.0 }),
+        Series("N-tersedia", "mg/kg", 0xFFB38B20.toInt(), { it.nitrogen }),
+        Series("Fosfor (P)", "mg/kg", 0xFFCF6684.toInt(), { it.phosphorus }),
+        Series("Kalium (K)", "mg/kg", 0xFF4A9290.toInt(), { it.potassium }),
+        Series("Indeks kesuburan meter", "indeks", 0xFF65717C.toInt(), { it.fertility })
+    )
+    private val visibleSeries = if (selectedParameter == "Semua 8 parameter") series else series.filter { it.title == selectedParameter }
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFE4EBE5.toInt(); strokeWidth = dp(1).toFloat() }
-    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF078B57.toInt(); strokeWidth = dp(2).toFloat(); style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
-    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF078B57.toInt(); style = Paint.Style.FILL }
-    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF6B786F.toInt(); textSize = sp(10f) }
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) { setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), dp(220)) }
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF536158.toInt(); textSize = sp(10f) }
+    private val datePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF7B867F.toInt(); textSize = sp(9f) }
+    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = dp(2).toFloat(); strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), dp(136 * visibleSeries.size + 8))
+    }
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val values = records.mapNotNull { it.ph?.takeIf { v -> v in 0.0..14.0 } }
-        if (values.isEmpty()) { canvas.drawText("Belum ada data pH", dp(16).toFloat(), dp(95).toFloat(), textPaint); return }
-        val left = dp(35).toFloat(); val right = width - dp(12).toFloat(); val top = dp(20).toFloat(); val bottom = height - dp(35).toFloat()
-        val minV = max(0.0, (values.minOrNull() ?: 4.0) - 0.5); val maxV = minOf(14.0, (values.maxOrNull() ?: 7.0) + 0.5).coerceAtLeast(minV + 1.0)
-        for (i in 0..4) {
-            val y = top + (bottom - top) * i / 4f; canvas.drawLine(left, y, right, y, gridPaint)
-            val v = maxV - (maxV - minV) * i / 4.0; canvas.drawText(SoilScience.fmt(v, 1), 0f, y + dp(4), textPaint)
-        }
-        val path = Path()
-        val points = records.mapNotNull { it.ph?.let { v -> v } }
-        points.forEachIndexed { i, v ->
-            val x = if (points.size == 1) left else left + (right - left) * i / (points.size - 1)
-            val y = bottom - ((v - minV) / (maxV - minV)).toFloat() * (bottom - top)
-            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-            canvas.drawCircle(x, y, dp(4).toFloat(), dotPaint)
-        }
-        canvas.drawPath(path, linePaint)
-        val datePaint = Paint(textPaint).apply { textSize = sp(9f) }
-        records.takeLast(5).forEachIndexed { i, r ->
-            val idx = records.size - minOf(records.size, 5) + i
-            val x = if (points.size <= 1) left else left + (right - left) * idx / (points.size - 1)
-            val date = SimpleDateFormat("d MMM", Locale("id", "ID")).format(Date(r.measuredAt))
-            canvas.drawText(date, (x - dp(12)).coerceAtLeast(left), height - dp(8).toFloat(), datePaint)
+        val left = dp(58).toFloat(); val right = width - dp(10).toFloat()
+        val rowHeight = dp(136).toFloat()
+        visibleSeries.forEachIndexed { row, item ->
+            val y0 = row * rowHeight
+            val vals = records.map { item.value(it) }.map { v -> v?.takeIf { item.valid(it) } }
+            val available = vals.filterNotNull()
+            textPaint.color = item.color
+            canvas.drawText(item.title, dp(4).toFloat(), y0 + dp(15), textPaint)
+            textPaint.color = 0xFF7B867F.toInt()
+            canvas.drawText(item.unit, dp(4).toFloat(), y0 + dp(30), datePaint)
+            if (available.isEmpty()) {
+                canvas.drawText("Belum ada data", left, y0 + dp(76), textPaint)
+            } else {
+                var minV = available.minOrNull() ?: 0.0
+                var maxV = available.maxOrNull() ?: 1.0
+                if (maxV - minV < 1e-9) { val pad = maxOf(kotlin.math.abs(maxV) * 0.1, 0.5); minV -= pad; maxV += pad }
+                else { val pad = (maxV - minV) * 0.12; minV -= pad; maxV += pad }
+                val top = y0 + dp(12); val bottom = y0 + dp(103)
+                for (g in 0..2) {
+                    val gy = top + (bottom - top) * g / 2f
+                    canvas.drawLine(left, gy, right, gy, gridPaint)
+                }
+                val path = Path(); var started = false
+                vals.forEachIndexed { i, value ->
+                    if (value != null) {
+                        val x = if (records.size <= 1) (left + right) / 2f else left + (right - left) * i / (records.size - 1)
+                        val y = bottom - ((value - minV) / (maxV - minV)).toFloat() * (bottom - top)
+                        if (!started) { path.moveTo(x, y); started = true } else path.lineTo(x, y)
+                        dotPaint.color = item.color; canvas.drawCircle(x, y, dp(3).toFloat(), dotPaint)
+                    } else started = false
+                }
+                linePaint.color = item.color; canvas.drawPath(path, linePaint)
+                textPaint.color = 0xFF7B867F.toInt()
+                canvas.drawText(SoilScience.fmt(maxV, 1), dp(4).toFloat(), top + dp(4), textPaint)
+                canvas.drawText(SoilScience.fmt(minV, 1), dp(4).toFloat(), bottom + dp(4), textPaint)
+            }
+            if (row == visibleSeries.lastIndex) {
+                val dateIndices = if (records.size <= 5) records.indices.toList() else listOf(0, records.size / 4, records.size / 2, records.size * 3 / 4, records.lastIndex).distinct()
+                dateIndices.forEach { i ->
+                    val x = if (records.size <= 1) left else left + (right - left) * i / (records.size - 1)
+                    val date = SimpleDateFormat("d MMM", Locale("id", "ID")).format(Date(records[i].measuredAt))
+                    canvas.drawText(date, (x - dp(13)).coerceIn(left, right - dp(28)), y0 + dp(126), datePaint)
+                }
+            }
+            canvas.drawLine(0f, y0 + rowHeight - dp(2), width.toFloat(), y0 + rowHeight - dp(2), gridPaint)
         }
     }
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()

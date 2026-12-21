@@ -1,0 +1,11 @@
+PASS First-use guide is shown once using a persistent SharedPreferences flag.
+PASS Guide explains farm profile, measurement, analysis, and report workflow.
+PASS History filter supports all farms or a selected farm.
+PASS History filter supports parameter categories and inclusive start/end days.
+PASS History exposes a reset-all-filters action.
+PASS Trend chart supports all eight parameters or one selected parameter.
+PASS Trend chart supports date range filtering.
+PASS Trend chart displays up to 40 newest records in chronological order.
+PASS Farm comparison warns when latest records come from different dates.
+PASS SQLite database remains schema version 5; no destructive migration introduced.
+NOTE UX checks are source-level checks; Android device interaction has not been tested here.
