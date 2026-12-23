@@ -104,7 +104,7 @@ TM hanya tersedia dalam rentang 3–25 tahun dan fase menghasilkan/panen. Aplika
 
 pH menggunakan enam label: sangat masam (≤4,5), masam (≤5,5), agak masam (≤6,5), netral (≤7,5), agak alkalis (≤8,5), alkalis (>8,5). Semua input dan hasil kalibrasi pH dibatasi 0–14.
 
-EC diberi label tambahan: sangat rendah/rendah = kurang subur; sedang = subur; tinggi/sangat tinggi = sangat subur sesuai asumsi operasional proyek bahwa ion hara dominan. EC hanya mengukur konduktivitas total ion, tidak mengidentifikasi unsur dan dapat dipengaruhi ion nonhara/salinitas; jangan gunakan EC sebagai pengali NPK.
+EC diberi label tambahan: sangat rendah/rendah = kurang subur; sedang = subur; tinggi/sangat tinggi = sangat subur sesuai asumsi operasional proyek bahwa ion hara dominan. EC mengukur konduktivitas total ion, tidak mengidentifikasi unsur dan dapat dipengaruhi ion nonhara/salinitas. Dalam model operasional aplikasi, EC hanya menjadi penguat koreksi ketika unsur N/P/K terkait sudah melewati ambang rendah; EC tidak boleh memotong unsur yang masih rendah.
 
 N dari meter diperlakukan sebagai N-tersedia. Estimasi kerja: `N-total (mg/kg) = N-tersedia / 0,063`; `N-total (%) = N-total (mg/kg) / 10.000`. Fraksi 6,3% adalah asumsi kerja, bukan faktor universal.
 
@@ -117,7 +117,7 @@ Produk dasar dikonversi ke unsur hara:
 - SP-36 36% P₂O₅; TSP 46% P₂O₅; RP 28% P₂O₅.
 - KCl/MOP 60% K₂O.
 
-Ambang kerja sensor: N tersedia 126 mg/kg, P 6,6 mg/kg, K 78,2 mg/kg. Jika sumber pengukuran adalah sensor dan `nilai > ambang`, `faktor = max(0,70, min(1,0, ambang/nilai))`; jika tidak melampaui ambang atau berasal dari laboratorium, faktor 1,0. Dosis produk yang membawa unsur N/P/K dikalikan faktor unsur terkait. Kieserite, Borax, CuSO₄, dan dolomit tidak dikoreksi sensor. Pengurangan maksimum 30%; dosis tidak pernah otomatis dinaikkan.
+Ambang kerja sensor: N tersedia 126 mg/kg, P 6,6 mg/kg, K 78,2 mg/kg, dan EC 2.000 µS/cm (EC lebih dulu dinormalisasi dari dS/m bila perlu). Untuk masing-masing unsur N/P/K, jika sumber sensor dan `nilai > ambang`, faktor dasar `f_i = max(0,70, min(1,0, ambang_i/nilai_i))`; jika masih rendah/tidak melewati ambang atau berasal dari laboratorium, `f_i = 1`. Faktor EC memakai rumus yang sama. EC hanya memperkuat koreksi yang sudah dipicu oleh unsur terkait: `f_i,akhir = min(f_i, f_EC)` bila `f_i < 1` dan EC sensor juga di atas ambang; jika unsur masih rendah, faktor unsur tetap 1 meskipun EC tinggi. Faktor tidak dikalikan/ditumpuk. Dosis produk pembawa N/P/K dikalikan faktor unsur akhir; Kieserite, Borax, CuSO₄, dan dolomit tidak dikoreksi. Pengurangan maksimum 30%; dosis tidak pernah otomatis dinaikkan. EC tinggi dapat mencerminkan salinitas/ion nonhara dan harus ditandai untuk pemeriksaan lanjutan.
 
 Ini model screening relatif konservatif, bukan STCR atau kurva respons lokal tervalidasi. Kalibrasi sensor terhadap laboratorium dan uji respons lapangan perlu dilakukan untuk komoditas/tanah/lokasi/musim sasaran.
 
@@ -156,6 +156,21 @@ Setelah kalibrasi PWP–FC: kelapa Dalam/Hibrida/Genjah dan sawit severe <25%, t
 Basis data sudah ditanam di SQLite dan rumus dieksekusi native. Ini bukan pengganti uji tanah/daun, sertifikat pupuk, inkubasi kebutuhan kapur, uji sensor terhadap laboratorium, atau uji dosis di lapangan. Khusus dosis yang ditandai proksi/asumsi, verifikasi lokal tetap wajib.
 
 
-## 9. Migrasi database native v5
+## 9. Migrasi database native dan seed referensi v3
 
-Schema SQLite aplikasi ditingkatkan ke versi 5. Pada upgrade dari versi native sebelumnya, tabel referensi komoditas, SOP, produk pupuk, klasifikasi, parameter model, radius dolomit dan ambang AWC dibuat/disegarkan dengan `CropReferenceSeed.VERSION = 2`. Tabel operasional `farms`, `readings`, `calibration` dan `settings` tidak dihapus oleh proses seed. Seed hanya menghapus dan mengisi ulang tabel referensi miliknya sendiri; backup tetap disarankan sebelum memasang APK baru.
+Schema SQLite aplikasi tetap versi 6 untuk perubahan ini. `CropReferenceSeed.VERSION = 3` menambahkan master kelompok tanaman, pupuk ZA, dan SOP tanaman semusim. Saat seed versi lama dijumpai, tabel referensi milik aplikasi diisi ulang; tabel operasional `farms`, `readings`, `calibration`, `settings`, arsip laporan, dan file PDF tidak dihapus oleh seed. Tetap buat backup sebelum memasang APK baru.
+
+## 10. Kelompok tanaman semusim v1.6.1
+
+Kelompok komoditas ditambahkan sebagai berikut: tanaman pangan (padi sawah, kedelai, kacang tanah), serealia (jagung, sorgum), umbi-umbian (ubi kayu, ubi jalar, kentang), dan hortikultura (cabai merah, bawang merah, bawang putih, kubis, tomat). Umur tanaman semusim dicatat dalam bulan sejak tanam dan rekomendasi dosis memiliki basis satu siklus tanam.
+
+Untuk komoditas yang sumbernya berupa kg/ha, jumlah produk yang disimpan dalam referensi dikonversi ke g/tanaman/siklus menggunakan populasi ideal. Saat populasi pada profil lahan diubah, dosis g/tanaman dihitung ulang agar dosis kg/ha tetap konsisten dengan rujukan hektaran. Pupuk ZA dihitung mengandung 21% N dan dimasukkan ke neraca unsur N. Pupuk tunggal tetap menjadi dasar; substitusi NPK adalah simulasi neraca hara.
+
+Kecuali jika sumber menyebutkan status tertentu, tabel acuan tanaman pangan/serealia menggunakan skenario yang dinyatakan pada sumbernya. Tabel hortikultura bawang, cabai, kubis, kentang menggunakan contoh tanah non-Andisol status P sedang dan K sedang; tabel kabupaten, Andisol dan status hara lain dapat berbeda. Tomat menggunakan titik tengah rentang pada panduan teknis BPTP Sulawesi Tengah (2008), sehingga harus diverifikasi dengan rekomendasi yang lebih baru.
+
+Kalkulator dolomit berbasis piringan hanya berlaku pada profil tanaman tahunan/perkebunan yang memiliki radius piringan. Untuk tanaman semusim, aplikasi tidak membuat estimasi dolomit berbasis pohon; hitung kebutuhan kapur berdasarkan luas lahan/bedengan dan uji kebutuhan kapur.
+
+
+## 11. Jarak tanam dan estimasi populasi v1.6.3
+
+Katalog v1.6.3 menambahkan sayuran, cabai rawit, buah tahunan, dan buah semusim. Jarak tanam/populasi mengacu pada Pedoman Statistik Pertanian Hortikultura Kementan 2021 dan Angka Tetap Hortikultura. Perhitungan jumlah tanaman memakai luas efektif dan jarak baris × jarak dalam baris; tanaman hidup dan cadangan bibit dihitung terpisah. Detail rumus, asumsi, dan keterbatasan ada pada `docs/PLANTING_SPACING_AND_POPULATION_ID.md`. Schema SQLite naik ke v7 secara aditif; reference seed v4 menyegarkan hanya tabel referensi agronomi.

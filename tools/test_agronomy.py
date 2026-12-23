@@ -21,6 +21,21 @@ def factor(value: float, critical: float, cap: float=.30) -> float:
 ck("sensor dose factor is 1 at critical", factor(126,126)==1.0)
 ck("sensor dose factor reduces above critical", abs(factor(252,126)-.7)<1e-12)
 ck("sensor dose reduction never exceeds 30 percent", factor(1000,126)>=.7)
+# EC adjustment starts only after the respective nutrient already exits its low class.
+def factor_with_ec(value, critical, ec_value, ec_critical=2000.0, cap=.30):
+    base = factor(value, critical, cap)
+    ec_factor = factor(ec_value, ec_critical, cap)
+    return min(base, ec_factor) if base < 1.0 else 1.0
+ck("EC low boundary does not add reduction", abs(factor_with_ec(252,126,500)-.70)<1e-12)
+ck("EC low nutrient remains protected even when EC is high", factor_with_ec(100,126,4000)==1.0)
+ck("medium EC starts no reduction at boundary", factor_with_ec(126,126,2000)==1.0)
+ck("EC at 2,000 does not strengthen nutrient correction", abs(factor_with_ec(140,126,2000)-.9)<1e-12)
+ck("EC above 2,000 can strengthen eligible nutrient correction", abs(factor_with_ec(140,126,4000)-.7)<1e-12)
+ck("EC strengthens an already eligible nutrient reduction", abs(factor_with_ec(252,126,4000)-.70)<1e-12)
+ck("moderate nutrient correction not multiplied by EC correction", abs(factor_with_ec(140,126,4000)-.70)<1e-12)
+ck("EC factor cannot exceed 30 percent reduction", factor_with_ec(1000,126,5000)>=.70)
+ck("EC correction parameter is seeded", 'ec_sensor_critical' in seed and '2000.0' in seed)
+ck("native EC only applies when the record method is sensor", 'it.ecMethod == "sensor"' in science)
 # Single nutrient products and NPK substitution for age-4+ coconut reference row.
 urea, sp36, kcl = 1000.0, 750.0, 1500.0
 N, P2O5, K2O = urea*.46, sp36*.36, kcl*.60

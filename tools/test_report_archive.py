@@ -7,7 +7,7 @@ db_src = (ROOT / 'app/src/main/java/id/ac/uns/soilintellisense/SoilIntelliSenseL
 main = (ROOT / 'app/src/main/java/id/ac/uns/soilintellisense/MainActivity.kt').read_text()
 backup = (ROOT / 'app/src/main/java/id/ac/uns/soilintellisense/LocalDatabaseBackup.kt').read_text()
 checks = {
-    'schema v6 and additive v5-to-v6 migration': 'DB_VERSION = 6' in db_src and 'if (oldVersion < 6) createSavedReportsTable(db)' in db_src,
+    'schema v7 and additive v5/v6 migrations preserve saved report archive and add planting fields': 'DB_VERSION = 7' in db_src and 'if (oldVersion < 6) createSavedReportsTable(db)' in db_src and 'if (oldVersion < 7)' in db_src and 'establishment_pct' in db_src and 'planting_pattern' in db_src,
     'saved report metadata has persistent file path and measurement date': all(x in db_src for x in ['CREATE TABLE IF NOT EXISTS saved_reports', 'file_path TEXT NOT NULL', 'measured_at INTEGER NOT NULL']),
     'saved report CRUD methods exist': all(x in db_src for x in ['fun saveReport(', 'fun savedReports()', 'fun updateSavedReportPath(', 'fun deleteSavedReport(']),
     'PDF is archived only after it has been written': main.index('FileOutputStream(file).use { document.writeTo(it) }') < main.index('db.saveReport(SavedReport('),
