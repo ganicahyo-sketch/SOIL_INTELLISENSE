@@ -297,7 +297,7 @@ class MainActivity : AppCompatActivity() {
         splash.addView(label("Soil Intelligence", 17f, 0xFFE5F5E9.toInt(), false).apply { gravity = Gravity.CENTER })
         val gap = View(this); splash.addView(gap, LinearLayout.LayoutParams(1, dp(170)))
         splash.addView(label("Tanah Sehat,\nPanen Meningkat", 20f, 0xFFFFFFFF.toInt(), true).apply { gravity = Gravity.CENTER })
-        splash.addView(label("v1.6.0 · Native Android", 12f, 0xFFDCECE2.toInt(), false).apply {
+        splash.addView(label("v1.6.5 · Native Android", 12f, 0xFFDCECE2.toInt(), false).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(42), 0, 0)
         })
@@ -700,8 +700,8 @@ class MainActivity : AppCompatActivity() {
             val c = card()
             c.addView(label(if (farm.active) "● LAHAN AKTIF" else "LAHAN", 10f, if (farm.active) GREEN else MUTED, true))
             c.addView(label(farm.name, 17f, TEXT, true))
-            c.addView(label("${SoilScience.cropLabel(farm.cropCode, db)} · umur ${SoilScience.fmt(farm.plantAge, 1)} tahun", 12f, MUTED, false))
-            c.addView(label("${SoilScience.fmt(farm.areaHa, 2)} ha · populasi ideal ${SoilScience.fmt(farm.population, 0)} pohon/ha", 12f, MUTED, false))
+            c.addView(label("${SoilScience.cropLabel(farm.cropCode, db)} · umur ${SoilScience.ageDisplay(farm)}", 12f, MUTED, false))
+            c.addView(label("${SoilScience.fmt(farm.areaHa, 2)} ha · populasi ideal ${SoilScience.fmt(farm.population, 0)} tanaman/ha", 12f, MUTED, false))
             val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             buttons.addView(actionButton(if (farm.active) "Terpilih" else "Jadikan Aktif") { db.setActiveFarm(farm.id); render() }, LinearLayout.LayoutParams(0, -2, 1f))
             buttons.addView(actionButton("Edit") { showFarmDialog(farm) }, LinearLayout.LayoutParams(0, -2, 1f))
@@ -869,16 +869,17 @@ class MainActivity : AppCompatActivity() {
         parameterRow(body,"EC · total ion terlarut","${SoilScience.fmt(reading.ec)} ${if(reading.ecUnit=="ds")"dS/m" else "µS/cm"}",SoilScience.ecClass(reading,db).label)
         parameterRow(body,"Kelembapan / AWC","${SoilScience.fmt(reading.moisture)} %",SoilScience.moistureClass(reading,farm,db).label)
         parameterRow(body,"Fertility meter",SoilScience.fmt(reading.fertility),"Indeks meter terpisah; bukan indeks kesuburan agronomi")
+        addSuitabilityCard(body, farm, reading)
         val rec=SoilScience.recommendation(farm,reading,db)
-        addSection(body,"Rekomendasi Pemupukan","Dosis acuan per pohon per tahun; koreksi hanya pada unsur terukur")
+        addSection(body,"Rekomendasi Pemupukan",if (SoilScience.isSeasonalCrop(farm.cropCode)) "Dosis acuan per tanaman per siklus tanam; koreksi hanya mengurangi N/P/K" else "Dosis acuan per pohon per tahun; koreksi hanya mengurangi N/P/K")
         if(rec==null){val c=card();c.addView(label("Tabel SOP tidak tersedia untuk kombinasi umur, fase, dan tipe tanah ini.",13f,MUTED,true));c.addView(label("Tidak dilakukan ekstrapolasi dosis. Verifikasi fase tanaman atau rujukan teknis setempat.",12f,MUTED,false));body.addView(c)}
         else {
             val dose=card();dose.addView(label("Produk SOP setelah koreksi sensor",15f,GREEN,true))
-            rec.products.forEach{d->val split=rec.splitsPerYear?.let{"${SoilScience.fmt(d.gramsPerTreeYear/it,1)} g × $it aplikasi"}?:"Jadwal berbasis bulan setelah tanam";val kgHa=d.gramsPerTreeYear*farm.population/1000.0;parameterRow(dose,d.name,"${SoilScience.fmt(d.gramsPerTreeYear,1)} g/pohon/tahun","${SoilScience.fmt(kgHa,1)} kg/ha · ${SoilScience.fmt(kgHa*farm.areaHa,1)} kg total · $split")}
+            rec.products.forEach{d->val split=rec.splitsPerYear?.let{"${SoilScience.fmt(d.gramsPerTreeYear/it,1)} g × $it aplikasi"}?:"Jadwal berbasis bulan setelah tanam";val kgHa=d.gramsPerTreeYear*farm.population/1000.0;parameterRow(dose,d.name,"${SoilScience.fmt(d.gramsPerTreeYear,1)} ${SoilScience.dosePerPlantUnit(farm.cropCode)}","${SoilScience.fmt(kgHa,1)} ${SoilScience.dosePerHaUnit(farm.cropCode)} · ${SoilScience.fmt(kgHa*farm.areaHa,1)} kg total · $split")}
             body.addView(dose)
-            val nutrients=card();nutrients.addView(label("Target unsur setelah koreksi",14f,TEXT,true));parameterRow(nutrients,"Nitrogen (N)","${SoilScience.fmt(rec.targetNGrams,1)} g/pohon/tahun","${SoilScience.fmt(rec.targetNGrams*farm.population/1000.0,1)} kg N/ha");parameterRow(nutrients,"Fosfat (P₂O₅)","${SoilScience.fmt(rec.targetP2o5Grams,1)} g/pohon/tahun","${SoilScience.fmt(rec.targetP2o5Grams*farm.population/1000.0,1)} kg P₂O₅/ha");parameterRow(nutrients,"Kalium (K₂O)","${SoilScience.fmt(rec.targetK2oGrams,1)} g/pohon/tahun","${SoilScience.fmt(rec.targetK2oGrams*farm.population/1000.0,1)} kg K₂O/ha");body.addView(nutrients)
+            val nutrients=card();nutrients.addView(label("Target unsur setelah koreksi",14f,TEXT,true));parameterRow(nutrients,"Nitrogen (N)","${SoilScience.fmt(rec.targetNGrams,1)} ${SoilScience.dosePerPlantUnit(farm.cropCode)}","${SoilScience.fmt(rec.targetNGrams*farm.population/1000.0,1)} kg N/${if (SoilScience.isSeasonalCrop(farm.cropCode)) "ha/musim" else "ha/tahun"}");parameterRow(nutrients,"Fosfat (P₂O₅)","${SoilScience.fmt(rec.targetP2o5Grams,1)} ${SoilScience.dosePerPlantUnit(farm.cropCode)}","${SoilScience.fmt(rec.targetP2o5Grams*farm.population/1000.0,1)} kg P₂O₅/${if (SoilScience.isSeasonalCrop(farm.cropCode)) "ha/musim" else "ha/tahun"}");parameterRow(nutrients,"Kalium (K₂O)","${SoilScience.fmt(rec.targetK2oGrams,1)} ${SoilScience.dosePerPlantUnit(farm.cropCode)}","${SoilScience.fmt(rec.targetK2oGrams*farm.population/1000.0,1)} kg K₂O/${if (SoilScience.isSeasonalCrop(farm.cropCode)) "ha/musim" else "ha/tahun"}");body.addView(nutrients)
             val factors=card();factors.addView(label("Model koreksi dosis",14f,TEXT,true));rec.factors.forEach{f->parameterRow(factors,"${f.element} · ambang ${SoilScience.fmt(f.criticalValue)}","${SoilScience.fmt(f.factor*100,1)}% dosis","Pengurangan ${SoilScience.fmt(f.reductionPct,1)}% · nilai ${SoilScience.fmt(f.sensorValue)}")};factors.addView(label("${rec.note}",11f,MUTED,false));body.addView(factors)
-            rec.npkSimulation?.let{sim->val c=card();c.addView(label("Simulasi substitusi NPK ${sim.grade}",14f,TEXT,true));parameterRow(c,"NPK majemuk","${SoilScience.fmt(sim.compoundGramsPerTreeYear,1)} g/pohon/tahun","Simulasi matematika; bukan SOP utama");parameterRow(c,"Sisa Urea","${SoilScience.fmt(sim.residualUrea,1)} g/pohon/tahun","");parameterRow(c,"Sisa SP-36","${SoilScience.fmt(sim.residualSp36,1)} g/pohon/tahun","");parameterRow(c,"Sisa KCl","${SoilScience.fmt(sim.residualKcl,1)} g/pohon/tahun","");c.addView(label(sim.note,11f,MUTED,false));body.addView(c)}
+            rec.npkSimulation?.let{sim->val c=card();c.addView(label("Simulasi substitusi NPK ${sim.grade}",14f,TEXT,true));parameterRow(c,"NPK majemuk","${SoilScience.fmt(sim.compoundGramsPerTreeYear,1)} ${SoilScience.dosePerPlantUnit(farm.cropCode)}","Simulasi matematika; bukan SOP utama");parameterRow(c,"Sisa Urea","${SoilScience.fmt(sim.residualUrea,1)} ${SoilScience.dosePerPlantUnit(farm.cropCode)}","");parameterRow(c,"Sisa SP-36","${SoilScience.fmt(sim.residualSp36,1)} ${SoilScience.dosePerPlantUnit(farm.cropCode)}","");parameterRow(c,"Sisa KCl","${SoilScience.fmt(sim.residualKcl,1)} ${SoilScience.dosePerPlantUnit(farm.cropCode)}","");c.addView(label(sim.note,11f,MUTED,false));body.addView(c)}
             rec.events.forEach{ev->val c=card();c.addView(label("Jadwal sawit TBM · bulan ke-${ev.monthAfterPlanting}",14f,GREEN,true));ev.products.forEach{parameterRow(c,it.name,"${SoilScience.fmt(it.gramsPerTreeYear,1)} g/pohon","Kejadian TBM")};body.addView(c)}
             rec.lime?.let{lime->val c=card();c.addView(label("Estimasi Dolomit pada Piringan",14f,TEXT,true));parameterRow(c,"Dolomit", "${SoilScience.fmt(lime.kgPerTree,2)} kg/pohon","${SoilScience.fmt(lime.kgPerHa,1)} kg/ha");parameterRow(c,"Kebutuhan seluruh lahan","${SoilScience.fmt(lime.fieldKg,1)} kg","Radius ${SoilScience.fmt(lime.radiusM,2)} m · area ${SoilScience.fmt(lime.areaM2,2)} m²/piringan");c.addView(label(lime.note,11f,MUTED,false));if(rec.sopDolomiteGramsPerTree>0)c.addView(label("Catatan: SOP sawit TBM memuat ${SoilScience.fmt(rec.sopDolomiteGramsPerTree,0)} g/pohon/tahun dolomit terpisah. Jangan jumlahkan dengan estimasi pH tanpa peninjauan untuk mencegah pengapuran ganda.",11f,0xFF9B641F.toInt(),false));body.addView(c)}
             val info=card();info.addView(label("Jadwal dan Cara Aplikasi",15f,GREEN,true));info.addView(label(rec.schedule,12f,TEXT,false));info.addView(label(rec.method,12f,TEXT,false));body.addView(info)
@@ -902,14 +903,15 @@ class MainActivity : AppCompatActivity() {
         val rec=SoilScience.recommendation(farm,reading,db)
         val banner=ImageView(this).apply{setImageResource(R.drawable.coconut_banner);scaleType=ImageView.ScaleType.CENTER_CROP;background=rounded(intArrayOf(GREEN,0xFF1D8F5F.toInt()),16);clipToOutline=true}
         body.addView(banner,LinearLayout.LayoutParams(-1,dp(132)))
-        body.addView(label("${SoilScience.cropLabel(farm.cropCode,db)} · Umur ${SoilScience.fmt(farm.plantAge,1)} tahun",17f,TEXT,true).apply{setPadding(0,dp(12),0,dp(10))})
+        body.addView(label("${SoilScience.cropLabel(farm.cropCode,db)} · Umur ${SoilScience.ageDisplay(farm)}",17f,TEXT,true).apply{setPadding(0,dp(12),0,dp(10))})
+        addSuitabilityCard(body, farm, reading)
         val cardDose=card();cardDose.addView(label("✓ Dosis Setelah Koreksi Sensor",15f,GREEN,true))
         if(rec==null)cardDose.addView(label("SOP dosis untuk fase, umur, atau jenis tanah ini tidak tersedia. Aplikasi tidak mengekstrapolasi.",12f,MUTED,false)) else {
-            rec.products.forEach{d->val split=rec.splitsPerYear?.let{"${SoilScience.fmt(d.gramsPerTreeYear/it,1)} g × $it aplikasi"}?:"Jadwal berbasis bulan setelah tanam";val kgHa=d.gramsPerTreeYear*farm.population/1000.0;parameterRow(cardDose,d.name,"${SoilScience.fmt(d.gramsPerTreeYear,1)} g/pohon/tahun","${SoilScience.fmt(kgHa,1)} kg/ha · ${SoilScience.fmt(kgHa*farm.areaHa,1)} kg total · $split")}
+            rec.products.forEach{d->val split=rec.splitsPerYear?.let{"${SoilScience.fmt(d.gramsPerTreeYear/it,1)} g × $it aplikasi"}?:"Jadwal berbasis bulan setelah tanam";val kgHa=d.gramsPerTreeYear*farm.population/1000.0;parameterRow(cardDose,d.name,"${SoilScience.fmt(d.gramsPerTreeYear,1)} ${SoilScience.dosePerPlantUnit(farm.cropCode)}","${SoilScience.fmt(kgHa,1)} ${SoilScience.dosePerHaUnit(farm.cropCode)} · ${SoilScience.fmt(kgHa*farm.areaHa,1)} kg total · $split")}
             rec.events.forEach{ev->cardDose.addView(label("Bulan ke-${ev.monthAfterPlanting}",13f,GREEN,true));ev.products.forEach{parameterRow(cardDose,it.name,"${SoilScience.fmt(it.gramsPerTreeYear,1)} g/pohon","")}}
         }
         body.addView(cardDose)
-        rec?.npkSimulation?.let{sim->val c=card();c.addView(label("Substitusi NPK majemuk (simulasi)",14f,TEXT,true));parameterRow(c,sim.grade,"${SoilScience.fmt(sim.compoundGramsPerTreeYear,1)} g/pohon/tahun","Bukan pengganti dosis produk SOP");parameterRow(c,"Sisa pupuk tunggal","Urea ${SoilScience.fmt(sim.residualUrea)} g · SP-36 ${SoilScience.fmt(sim.residualSp36)} g · KCl ${SoilScience.fmt(sim.residualKcl)} g","Setelah NPK");body.addView(c)}
+        rec?.npkSimulation?.let{sim->val c=card();c.addView(label("Substitusi NPK majemuk (simulasi)",14f,TEXT,true));parameterRow(c,sim.grade,"${SoilScience.fmt(sim.compoundGramsPerTreeYear,1)} ${SoilScience.dosePerPlantUnit(farm.cropCode)}","Bukan pengganti dosis produk SOP");parameterRow(c,"Sisa pupuk tunggal","Urea ${SoilScience.fmt(sim.residualUrea)} g · SP-36 ${SoilScience.fmt(sim.residualSp36)} g · KCl ${SoilScience.fmt(sim.residualKcl)} g","Setelah NPK");body.addView(c)}
         rec?.factors?.let{fs->val c=card();c.addView(label("Rincian koreksi sensor",14f,TEXT,true));fs.forEach{parameterRow(c,it.element,"Ambang ${SoilScience.fmt(it.criticalValue)} · nilai ${SoilScience.fmt(it.sensorValue)}","Faktor ${SoilScience.fmt(it.factor*100,1)}% · turun ${SoilScience.fmt(it.reductionPct,1)}%")};body.addView(c)}
         addSection(body,"Cara Aplikasi","");val method=card();method.addView(label(rec?.method?:"Metode aplikasi belum tersedia.",13f,TEXT,false));body.addView(method)
         addSection(body,"Frekuensi & Waktu","");val schedule=card();schedule.addView(label(rec?.schedule?:"Belum ada rekomendasi jadwal.",13f,GREEN,true));body.addView(schedule)
@@ -1643,7 +1645,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderAbout(body: LinearLayout) {
         addPageIntro(body, "Tentang Soil-IntelliSense", "Soil Intelligence")
-        val c = card(); c.addView(label("Soil-IntelliSense Native Android v1.6.0", 18f, GREEN, true)); c.addView(label("Aplikasi pemantauan kondisi tanah, interpretasi kesuburan, rekomendasi pemupukan, dan pencatatan pengukuran.", 13f, TEXT, false)); c.addView(label("Dibangun untuk mendukung pengamatan lapangan dan penyimpanan data lokal.", 12f, MUTED, false)); c.addView(label("Pembuat: Gani Cahyo_UNS@2026", 12f, GREEN, true)); body.addView(c)
+        val c = card(); c.addView(label("Soil-IntelliSense Native Android v1.6.5", 18f, GREEN, true)); c.addView(label("Aplikasi pemantauan kondisi tanah, interpretasi kesuburan, rekomendasi pemupukan, dan pencatatan pengukuran.", 13f, TEXT, false)); c.addView(label("Dibangun untuk mendukung pengamatan lapangan dan penyimpanan data lokal.", 12f, MUTED, false)); body.addView(c)
     }
 
     private fun renderHelp(body: LinearLayout) {
@@ -1668,7 +1670,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(16), dp(20), dp(12), dp(12))
         }
         val top = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(10), dp(8), dp(20)); background = rounded(intArrayOf(0xFF0B8A53.toInt(), 0xFF087348.toInt()), 16) }
-        top.addView(label("❧  Soil-IntelliSense", 21f, 0xFFFFFFFF.toInt(), true)); top.addView(label("Native Android · v1.6.0", 11f, 0xFFDDF2E5.toInt(), false)); panel.addView(top)
+        top.addView(label("❧  Soil-IntelliSense", 21f, 0xFFFFFFFF.toInt(), true)); top.addView(label("Native Android · v1.6.5", 11f, 0xFFDDF2E5.toInt(), false)); panel.addView(top)
         val drawerItems = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val items = listOf(
             "⌂" to ("Beranda" to Screen.HOME), "◎" to ("Pengukuran" to Screen.MEASURE),
@@ -1724,11 +1726,22 @@ class MainActivity : AppCompatActivity() {
         }
         fun addField(title: String, view: android.view.View) { container.addView(label(title, 12f, MUTED, true)); container.addView(view) }
         val name = field("Nama lahan", existing?.name ?: "")
-        val cropCodes = listOf("coconut_dalam", "coconut_hybrid", "coconut_genjah", "oilpalm", "cocoa", "coffee_arabica", "coffee_robusta", "coffee_liberica", "coffee_excelsa")
-        val cropLabels = cropCodes.map { SoilScience.cropLabel(it, db) }
-        val cropSpinner = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, cropLabels) }
-        cropSpinner.setSelection(cropCodes.indexOf(existing?.cropCode ?: "coconut_dalam").coerceAtLeast(0))
-        val age = field("Umur tanaman (tahun)", existing?.plantAge?.toString() ?: "5", true)
+        val categoryNames = CropReferenceSeed.categoryCodes.keys.toList()
+        val initialCropCode = existing?.cropCode ?: "coconut_dalam"
+        val initialCategory = CropReferenceSeed.categoryCodes.entries.firstOrNull { initialCropCode in it.value }?.key ?: "Tanaman Perkebunan"
+        val categorySpinner = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, categoryNames) }
+        categorySpinner.setSelection(categoryNames.indexOf(initialCategory).coerceAtLeast(0))
+        val cropCodes = mutableListOf<String>()
+        val cropSpinner = Spinner(this)
+        fun loadCrops(category: String, preferredCode: String? = null) {
+            cropCodes.clear()
+            cropCodes.addAll(CropReferenceSeed.categoryCodes[category] ?: CropReferenceSeed.categoryCodes.getValue("Tanaman Perkebunan"))
+            cropSpinner.adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, cropCodes.map { SoilScience.cropLabel(it, db) })
+            cropSpinner.setSelection(cropCodes.indexOf(preferredCode).takeIf { it >= 0 } ?: 0)
+        }
+        loadCrops(initialCategory, initialCropCode)
+        val ageTitleView = label(if (SoilScience.isSeasonalCrop(initialCropCode)) "Umur tanaman (bulan sejak tanam)" else "Umur tanaman (tahun)", 12f, MUTED, true)
+        val age = field(if (SoilScience.isSeasonalCrop(initialCropCode)) "Umur tanaman (bulan sejak tanam)" else "Umur tanaman (tahun)", existing?.plantAge?.toString() ?: if (SoilScience.isSeasonalCrop(initialCropCode)) "0" else "5", true)
         val area = field("Luas lahan (ha)", existing?.areaHa?.takeIf { it > 0 }?.toString() ?: "", true)
         val phaseOptions = listOf("Belum menghasilkan", "Menghasilkan", "Panen")
         val phaseSpinner = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, phaseOptions) }
@@ -1739,8 +1752,24 @@ class MainActivity : AppCompatActivity() {
         val npkOptions = listOf("15-15-15", "16-16-16", "12-12-17", "13-6-27", "15-10-12")
         val npkSpinner = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, npkOptions) }
         npkSpinner.setSelection(npkOptions.indexOf(existing?.npkGrade ?: "15-15-15").coerceAtLeast(0))
-        val profile = db.cropProfile(existing?.cropCode ?: "coconut_dalam")
-        val population = field("Populasi ideal (pohon/ha)", (existing?.population ?: profile?.population ?: SoilScience.population("coconut_dalam", db)).toString(), true)
+        val profile = db.cropProfile(initialCropCode)
+        val population = field("Populasi acuan tanaman/rumpun per ha (untuk dosis pupuk)", (existing?.population ?: profile?.population ?: SoilScience.population(initialCropCode, db)).toString(), true)
+        fun referenceText(cropCode: String): String {
+            val p = db.cropProfile(cropCode) ?: return "Acuan jarak tanam belum tersedia; masukkan jarak sesuai SOP varietas/lokasi."
+            return "Acuan jarak: ${p.spacing}. Populasi referensi: ${SoilScience.fmt(p.population, 0)} tanaman/rumpun per ha. ${p.populationNote}\nSumber: ${p.source}"
+        }
+        val plantingReference = label(referenceText(initialCropCode), 11f, MUTED, false)
+        val defaultSpacing = PlantingMath.defaultSpacing(initialCropCode)
+        val rowSpacing = field("Jarak antarbaris (m)", (existing?.rowSpacingM?.takeIf { it > 0 } ?: defaultSpacing.first).toString(), true)
+        val plantSpacing = field("Jarak dalam baris (m)", (existing?.plantSpacingM?.takeIf { it > 0 } ?: defaultSpacing.second).toString(), true)
+        val patternOptions = listOf("Persegi/persegi panjang" to "rectangular", "Segitiga/hexagonal" to "triangular")
+        val defaultPattern = if (initialCropCode in setOf("coconut_dalam", "coconut_hybrid", "coconut_genjah", "oilpalm")) "triangular" else "rectangular"
+        val patternSpinner = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, patternOptions.map { it.first }) }
+        patternSpinner.setSelection(patternOptions.indexOfFirst { it.second == (existing?.plantingPattern ?: defaultPattern) }.coerceAtLeast(0))
+        val effectiveArea = field("Luas efektif tertanami (%) · default 85", (existing?.effectiveAreaPct ?: 85.0).toString(), true)
+        val establishment = field("Perkiraan tanaman hidup (%) · default 90", (existing?.establishmentPct ?: 90.0).toString(), true)
+        val seedReserve = field("Cadangan benih/bibit (%) · default 10", (existing?.seedReservePct ?: 10.0).toString(), true)
+        val plantingPreview = label("Estimasi jumlah tanaman akan tampil setelah luas dan jarak diisi.", 12f, MUTED, false)
         val region = field("Wilayah / zona rekomendasi", existing?.region ?: "Jawa")
         val address = field("Lokasi / alamat kebun", existing?.address ?: "")
         val buffer = field("Buffer capacity (cmolc/kg/pH) · default 1,0 asumsi", (existing?.bufferCapacity ?: 1.0).toString(), true)
@@ -1749,43 +1778,98 @@ class MainActivity : AppCompatActivity() {
         val radius = field("Radius piringan dolomit (m) · default otomatis menurut umur", (existing?.limeRadiusM ?: SoilScience.limeRadius(existing?.cropCode ?: "coconut_dalam", existing?.plantAge ?: 5.0, db)).toString(), true)
         val cce = field("CCE dolomit (%) · gunakan label/sertifikat", (existing?.dolomiteCce ?: 100.0).toString(), true)
         val notes = field("Catatan tanah, varietas, klon, penaung, produktivitas", existing?.notes ?: "")
-        addField("Nama lahan", name); addField("Komoditas", cropSpinner); addField("Umur tanaman", age); addField("Luas lahan", area)
+        addField("Nama lahan", name); addField("Kelompok tanaman", categorySpinner); addField("Komoditas", cropSpinner)
+        container.addView(ageTitleView); container.addView(age); addField("Luas lahan", area)
         addField("Fase tanaman", phaseSpinner); addField("Jenis tanah (khusus sawit mineral/gambut)", soilSpinner); addField("Grade NPK untuk simulasi substitusi", npkSpinner)
-        addField("Populasi", population); addField("Wilayah", region); addField("Alamat", address)
-        addField("Parameter pengapuran piringan", buffer); addField("Bobot isi", bd); addField("Kedalaman tanah", depth); addField("Radius piringan", radius); addField("CCE dolomit", cce); addField("Catatan", notes)
+        addField("Populasi acuan", population); container.addView(plantingReference)
+        addField("Pola tanam", patternSpinner); addField("Jarak antarbaris", rowSpacing); addField("Jarak dalam baris", plantSpacing)
+        addField("Luas efektif tertanami", effectiveArea); addField("Perkiraan tanaman hidup", establishment); addField("Cadangan benih/bibit", seedReserve)
+        container.addView(plantingPreview); addField("Wilayah", region); addField("Alamat", address)
+        addField("Parameter pengapuran piringan (khusus tanaman tahunan; diabaikan untuk semusim)", buffer); addField("Bobot isi", bd); addField("Kedalaman tanah", depth); addField("Radius piringan", radius); addField("CCE dolomit", cce); addField("Catatan", notes)
         val scroll = ScrollView(this).apply { addView(container) }
+        fun readNumber(e: EditText, fallback: Double): Double = e.text.toString().trim().replace(',', '.').toDoubleOrNull() ?: fallback
+        fun refreshPlantingPreview() {
+            val a = readNumber(area, 0.0); val r = readNumber(rowSpacing, 0.0); val q = readNumber(plantSpacing, 0.0)
+            val eff = readNumber(effectiveArea, 85.0); val survival = readNumber(establishment, 90.0); val reserve = readNumber(seedReserve, 10.0)
+            if (a > 0 && r > 0 && q > 0 && eff in 1.0..100.0 && survival in 1.0..100.0 && reserve in 0.0..50.0) {
+                runCatching { PlantingMath.estimate(a, r, q, eff, survival, reserve, patternOptions.getOrNull(patternSpinner.selectedItemPosition)?.second ?: "rectangular") }.onSuccess { e ->
+                    plantingPreview.text = "Luas efektif: ${SoilScience.fmt(e.effectiveAreaM2, 0)} m²\n" +
+                        "Titik tanam: ${SoilScience.fmt(e.theoreticalPlants.toDouble(), 0)}\n" +
+                        "Perkiraan tanaman hidup: ${SoilScience.fmt(e.expectedEstablished.toDouble(), 0)}\n" +
+                        "Kebutuhan benih/bibit (+cadangan): ${SoilScience.fmt(e.seedlingRequirement.toDouble(), 0)}\n" +
+                        "Kepadatan teoritis: ${SoilScience.fmt(e.densityPerHa, 0)} titik/ha. Area jalan, parit, batas, dan bangunan dikurangi melalui luas efektif."
+                }
+            } else plantingPreview.text = "Masukkan luas lahan dan jarak tanam yang valid untuk menghitung jumlah tanaman."
+        }
+        patternSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: android.view.View?, position: Int, id: Long) { refreshPlantingPreview() }
+        }
+        listOf(area, rowSpacing, plantSpacing, effectiveArea, establishment, seedReserve).forEach { edit ->
+            edit.addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { refreshPlantingPreview() }
+                override fun afterTextChanged(s: android.text.Editable?) {}
+            })
+        }
+        refreshPlantingPreview()
         val dialog = androidx.appcompat.app.AlertDialog.Builder(this).setTitle(if (existing == null) "Tambah Lahan" else "Edit Lahan")
             .setView(scroll).setNegativeButton("Batal", null).setPositiveButton("Simpan", null).create()
         dialog.setOnShowListener {
             dialog.getButton(-1).setOnClickListener {
                 fun n(e: EditText): Double? = e.text.toString().trim().replace(',', '.').toDoubleOrNull()
                 val farmName = name.text.toString().trim(); val plantAge = n(age); val areaValue = n(area) ?: 0.0
-                val code = cropCodes[cropSpinner.selectedItemPosition]
+                val code = cropCodes.getOrNull(cropSpinner.selectedItemPosition) ?: existing?.cropCode ?: "coconut_dalam"
+                val seasonal = SoilScience.isSeasonalCrop(code)
                 val pop = n(population) ?: SoilScience.population(code, db)
+                val rowM = n(rowSpacing) ?: 0.0; val plantM = n(plantSpacing) ?: 0.0
+                val effectivePct = n(effectiveArea) ?: 85.0; val survivalPct = n(establishment) ?: 90.0; val reservePct = n(seedReserve) ?: 10.0
                 val bufferValue = n(buffer) ?: 1.0; val bdValue = n(bd) ?: 1.2; val depthValue = n(depth) ?: 30.0
                 val radiusValue = n(radius) ?: SoilScience.limeRadius(code, plantAge ?: 0.0, db); val cceValue = n(cce) ?: 100.0
-                if (farmName.isBlank() || plantAge == null || plantAge < 0 || areaValue < 0 || pop <= 0 || bufferValue <= 0 || bdValue <= 0 || depthValue <= 0 || radiusValue <= 0 || cceValue <= 0) {
-                    toast("Periksa nama, umur, luas, populasi, serta parameter pengapuran. Nilai harus positif."); return@setOnClickListener
+                if (farmName.isBlank() || plantAge == null || plantAge < 0 || (seasonal && plantAge > 36.0) || areaValue < 0 || pop <= 0 || rowM <= 0 || plantM <= 0 || effectivePct !in 1.0..100.0 || survivalPct !in 1.0..100.0 || reservePct !in 0.0..50.0 || bufferValue <= 0 || bdValue <= 0 || depthValue <= 0 || (!seasonal && radiusValue <= 0) || cceValue <= 0) {
+                    toast(if (seasonal) "Periksa nama, umur (0–36 bulan), luas, populasi, jarak/pola tanam, luas efektif, tanaman hidup, dan cadangan bibit." else "Periksa nama, umur, luas, populasi, jarak/pola tanam, persentase dan parameter pengapuran. Nilai harus valid."); return@setOnClickListener
                 }
                 val farm = FarmRecord(
                     id=existing?.id ?: 0, name=farmName, cropCode=code, cropLabel=SoilScience.cropLabel(code, db), areaHa=areaValue,
                     plantAge=plantAge, soilType=if (soilSpinner.selectedItemPosition == 1) "peat" else "mineral", phase=phaseSpinner.selectedItem.toString(),
                     population=pop, npkGrade=npkSpinner.selectedItem.toString(), bufferCapacity=bufferValue, bulkDensity=bdValue,
                     limeRadiusM=radiusValue, dolomiteCce=cceValue, active=existing?.active ?: db.farms().isEmpty(),
-                    region=region.text.toString().trim().ifBlank { "Jawa" }, address=address.text.toString().trim(), notes=notes.text.toString().trim(), limeDepthCm=depthValue
+                    region=region.text.toString().trim().ifBlank { "Jawa" }, address=address.text.toString().trim(), notes=notes.text.toString().trim(), limeDepthCm=depthValue, rowSpacingM=rowM, plantSpacingM=plantM,
+                    effectiveAreaPct=effectivePct, establishmentPct=survivalPct, seedReservePct=reservePct,
+                    plantingPattern=patternOptions.getOrNull(patternSpinner.selectedItemPosition)?.second ?: "rectangular"
                 )
                 val id = db.saveFarm(farm); if (db.activeFarm() == null) db.setActiveFarm(id)
                 dialog.dismiss(); render()
             }
         }
         dialog.show()
+        categorySpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
+                val desired = existing?.cropCode?.takeIf { categoryNames.getOrNull(position)?.let { c -> it in (CropReferenceSeed.categoryCodes[c] ?: emptyList()) } == true }
+                loadCrops(categoryNames[position], desired)
+            }
+        }
+        var previousCropCode = initialCropCode
         cropSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
-                if (existing == null) {
-                    val code=cropCodes[position]; population.setText(SoilScience.population(code, db).toString())
+                val code = cropCodes.getOrNull(position) ?: return
+                val seasonal = SoilScience.isSeasonalCrop(code)
+                val ageCaption = if (seasonal) "Umur tanaman (bulan sejak tanam)" else "Umur tanaman (tahun)"
+                age.hint = ageCaption
+                ageTitleView.text = ageCaption
+                if (code != previousCropCode) {
+                    if (seasonal != SoilScience.isSeasonalCrop(previousCropCode)) age.setText("0")
+                    if (existing == null || code != existing.cropCode) population.setText(SoilScience.population(code, db).toString())
+                    plantingReference.text = referenceText(code)
+                    val spacing = PlantingMath.defaultSpacing(code)
+                    rowSpacing.setText(spacing.first.toString()); plantSpacing.setText(spacing.second.toString())
+                    val pattern = if (code in setOf("coconut_dalam", "coconut_hybrid", "coconut_genjah", "oilpalm")) "triangular" else "rectangular"
+                    patternSpinner.setSelection(patternOptions.indexOfFirst { it.second == pattern }.coerceAtLeast(0))
                     val currentAge = age.text.toString().trim().replace(',', '.').toDoubleOrNull() ?: 0.0
                     radius.setText(SoilScience.limeRadius(code, currentAge, db).toString())
+                    previousCropCode = code
                 }
             }
         }
@@ -2439,14 +2523,22 @@ class MainActivity : AppCompatActivity() {
             beginPage()
             wrapped("LAPORAN ANALISIS TANAH", titlePaint, lineGap = 7f)
             wrapped("Soil-IntelliSense · ${formatDate(createdAt)}", mutedPaint)
-            wrapped("Dibuat oleh: Gani Cahyo_UNS@2026", mutedPaint)
             y += 8f
             section("1. Identitas lahan dan pengukuran")
             field("Nama lahan", farm.name)
             field("Komoditas", crop)
-            field("Umur tanaman", "${SoilScience.fmt(farm.plantAge, 1)} tahun · fase ${farm.phase}")
+            field("Umur tanaman", "${SoilScience.ageDisplay(farm)} · fase ${farm.phase}")
             field("Luas lahan", "${SoilScience.fmt(farm.areaHa, 2)} ha")
-            field("Populasi tanaman", "${SoilScience.fmt(farm.population, 0)} tanaman")
+            field("Populasi acuan", "${SoilScience.fmt(farm.population, 0)} tanaman/ha")
+            field("Pola dan jarak tanam", "${if (farm.plantingPattern == "triangular") "Segitiga" else "Persegi/persegi panjang"}: ${SoilScience.fmt(farm.rowSpacingM, 2)} × ${SoilScience.fmt(farm.plantSpacingM, 2)} m")
+            if (farm.areaHa > 0 && farm.rowSpacingM > 0 && farm.plantSpacingM > 0) {
+                runCatching { PlantingMath.estimate(farm.areaHa, farm.rowSpacingM, farm.plantSpacingM, farm.effectiveAreaPct, farm.establishmentPct, farm.seedReservePct, farm.plantingPattern) }.getOrNull()?.let { plan ->
+                    field("Luas efektif tertanami", "${SoilScience.fmt(plan.effectiveAreaM2, 0)} m² (${SoilScience.fmt(farm.effectiveAreaPct, 0)}% luas lahan)")
+                    field("Estimasi titik tanam", SoilScience.fmt(plan.theoreticalPlants.toDouble(), 0))
+                    field("Estimasi tanaman hidup", SoilScience.fmt(plan.expectedEstablished.toDouble(), 0))
+                    field("Kebutuhan benih/bibit termasuk cadangan", SoilScience.fmt(plan.seedlingRequirement.toDouble(), 0))
+                }
+            }
             field("Tanggal pengukuran", formatDate(reading.measuredAt))
             field("Sumber data", if (reading.source.equals("usb", true)) "USB Soil Meter 8-in-1" else "Input manual")
             section("2. Hasil pengukuran dan interpretasi")
@@ -2460,18 +2552,28 @@ class MainActivity : AppCompatActivity() {
             field("pH tanah", "${SoilScience.fmt(reading.ph, 2)} · ${SoilScience.phClass(reading.ph, db).label}")
             field("EC", "${SoilScience.fmt(reading.ec)} ${if (reading.ecUnit == "ds") "dS/m" else "µS/cm"} · ${SoilScience.ecClass(reading, db).label}")
             if (reading.fertility != null) field("Indeks kesuburan meter", "${SoilScience.fmt(reading.fertility)} (indikator bawaan alat; terpisah dari klasifikasi laboratorium)")
-            section("3. Rekomendasi pemupukan")
+            val suitability = CropSuitability.assess(farm, reading, db)
+            section("3. Kelas kesesuaian komoditas (delapan parameter sensor)")
+            field("Kelas akhir", suitability.finalLevel?.let { "${it.code} · ${it.label}" } ?: "Belum dapat ditetapkan (${suitability.assessedCount}/${suitability.totalParameters} parameter terklasifikasi)")
+            field("Kelas sementara", suitability.provisionalLevel?.let { "${it.code} · ${it.label}" } ?: "Belum tersedia")
+            field("Faktor pembatas terberat", suitability.limitingParameters.joinToString(", ").ifBlank { "Belum dapat ditentukan" })
+            suitability.rows.forEach { row ->
+                field(row.name, "${row.valueText} · ${row.level?.let { "${it.code} (${it.label})" } ?: "Belum dapat diklasifikasikan"} · ${row.detail}")
+            }
+            field("Acuan kesesuaian", suitability.source)
+            wrapped(suitability.note)
+            section("4. Rekomendasi pemupukan")
             if (rec == null) {
                 wrapped("Rekomendasi SOP untuk komoditas/fase tanaman ini belum tersedia.")
             } else {
-                wrapped("Dosis pupuk berikut merupakan rekomendasi tahunan berdasarkan SOP dan penyesuaian hasil pengukuran.")
-                rec.products.forEachIndexed { index, product -> field("${index + 1}. ${product.name}", "${SoilScience.fmt(product.gramsPerTreeYear)} g/pohon/tahun") }
+                wrapped(if (SoilScience.isSeasonalCrop(farm.cropCode)) "Dosis pupuk berikut merupakan rekomendasi per musim tanam, dihitung dari dosis kg/ha dan populasi ideal." else "Dosis pupuk berikut merupakan rekomendasi tahunan berdasarkan SOP dan penyesuaian hasil pengukuran.")
+                rec.products.forEachIndexed { index, product -> field("${index + 1}. ${product.name}", "${SoilScience.fmt(product.gramsPerTreeYear)} ${SoilScience.dosePerPlantUnit(farm.cropCode)} · ${SoilScience.fmt(product.gramsPerTreeYear*farm.population/1000.0)} ${SoilScience.dosePerHaUnit(farm.cropCode)}") }
                 field("Metode aplikasi", rec.method)
                 field("Jadwal aplikasi", rec.schedule)
-                field("Dolomit", rec.dolomiteKgPerTree?.let { "${SoilScience.fmt(it, 2)} kg/pohon (asumsi aplikasi piringan)" } ?: "Tidak dihitung karena data pH tidak tersedia")
+                field("Dolomit", rec.dolomiteKgPerTree?.let { "${SoilScience.fmt(it, 2)} kg/pohon (asumsi aplikasi piringan)" } ?: if (SoilScience.isSeasonalCrop(farm.cropCode)) "Tidak menggunakan kalkulator piringan; hitung kebutuhan kapur berbasis luas lahan dan uji kebutuhan kapur." else "Tidak dihitung karena data pH tidak tersedia")
                 field("Acuan", rec.source)
             }
-            section("4. Catatan dan batas interpretasi")
+            section("5. Catatan dan batas interpretasi")
             wrapped(reading.note.ifBlank { "Tidak ada catatan lapangan." })
             wrapped("Hasil sensor N, P, K dan EC bersifat indikatif. Rekomendasi ini merupakan alat bantu pengelolaan, bukan pengganti analisis laboratorium tanah/daun dan verifikasi agronomis.")
             wrapped("Estimasi N-total menggunakan asumsi fraksi N-tersedia sebesar 6,3% dari N-total (N-total = N-tersedia / 0,063).")
@@ -2518,6 +2620,33 @@ class MainActivity : AppCompatActivity() {
             val share = Intent(Intent.ACTION_SEND).apply { type = "text/csv"; putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             startActivity(Intent.createChooser(share, "Bagikan data CSV"))
         } catch (e: Exception) { toast("Ekspor CSV gagal: ${e.message}") }
+    }
+
+    /** Additive S1-S3/N screening card; does not modify existing fertilizer recommendations. */
+    private fun addSuitabilityCard(parent: LinearLayout, farm: FarmRecord, reading: SoilReading) {
+        val assessment = CropSuitability.assess(farm, reading, db)
+        addSection(parent, "Kelas Kesesuaian Komoditas", "Penilaian faktor pembatas maksimum dari parameter sensor yang memiliki kriteria spesifik komoditas")
+        val box = card()
+        val candidate = assessment.provisionalLevel
+        val finalText = assessment.finalLevel?.let { "${it.code} · ${it.label}" }
+            ?: "Belum dapat ditetapkan · ${assessment.assessedCount}/${assessment.totalParameters} parameter memiliki kelas"
+        box.addView(label("Kelas akhir", 12f, MUTED, true))
+        box.addView(label(finalText, 15f, TEXT, true))
+        box.addView(label(
+            if (candidate == null) "Kelas indikatif belum tersedia karena belum ada nilai yang dapat dipadankan."
+            else "Kelas sementara: ${candidate.code} · ${candidate.label} (${assessment.assessedCount}/${assessment.totalParameters} parameter terklasifikasi)",
+            13f, if (candidate == CropSuitability.Level.N) 0xFFB45309.toInt() else GREEN, true
+        ))
+        if (assessment.limitingParameters.isNotEmpty()) {
+            box.addView(label("Faktor pembatas terberat: ${assessment.limitingParameters.joinToString(", ")}", 12f, TEXT, true))
+        }
+        assessment.rows.forEach { row ->
+            parameterRow(box, row.name, row.valueText, row.level?.let { "${it.code} · ${it.label}" } ?: "Belum dapat diklasifikasikan")
+            if (row.detail.isNotBlank()) box.addView(label(row.detail, 10f, MUTED, false).apply { setPadding(dp(8), 0, dp(8), dp(5)) })
+        }
+        box.addView(label("Acuan: ${assessment.source}", 10f, MUTED, false).apply { setPadding(dp(8), dp(5), dp(8), 0) })
+        box.addView(label(assessment.note, 10f, MUTED, false).apply { setPadding(dp(8), dp(4), dp(8), dp(8)) })
+        parent.addView(box)
     }
 
     private fun parameterRow(parent: LinearLayout, title: String, value: String, status: String) {

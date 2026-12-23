@@ -1,8 +1,7 @@
-# Instruksi GitHub Overlay v1.6.0
-1. Unduh ZIP GitHub Overlay v1.6.0.
-2. Ekstrak seluruh isi ZIP ke root repository Soil-IntelliSense dan izinkan file yang sama ditimpa.
-3. Commit dan push ke branch `main`.
-4. Jalankan workflow `Build Soil-IntelliSense Android v1.6.0` melalui GitHub Actions.
-5. Unduh artifact `Soil-IntelliSense-Android-v1.6.0` setelah workflow berhasil.
-
-Catatan: perubahan schema v5 ke v6 bersifat aditif. Tetap buat backup database sebelum memasang versi baru.
+# Instruksi GitHub Overlay v1.6.5
+1. Buat backup repository dan data aplikasi.
+2. Ekstrak ZIP GitHub Overlay v1.6.5 ke root repository.
+3. Commit dan push seluruh perubahan ke branch `main`.
+4. Jalankan workflow `Build Soil-IntelliSense Android v1.6.5` melalui GitHub Actions.
+5. Unduh artifact `Soil-IntelliSense-Android-v1.6.5` setelah workflow berhasil.
+6. Instal APK pada perangkat dan uji koneksi USB OTG, pengelompokan komoditas, rekomendasi, arsip PDF, serta backup/restore.

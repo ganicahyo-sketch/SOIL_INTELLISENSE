@@ -21,6 +21,7 @@ main = read("app/src/main/java/id/ac/uns/soilintellisense/MainActivity.kt")
 db = read("app/src/main/java/id/ac/uns/soilintellisense/SoilIntelliSenseLocalDb.kt")
 seed = read("app/src/main/java/id/ac/uns/soilintellisense/CropReferenceSeed.kt")
 science = read("app/src/main/java/id/ac/uns/soilintellisense/SoilScience.kt")
+suitability = read("app/src/main/java/id/ac/uns/soilintellisense/CropSuitability.kt")
 workflow = read(".github/workflows/build-apk.yml")
 checks = {
     "new branded native application id": 'applicationId = "id.ac.uns.soilintellisense"' in gradle,
@@ -28,7 +29,7 @@ checks = {
     "compile SDK 35": re.search(r"compileSdk\s*=\s*35\b", gradle) is not None,
     "min SDK 23": re.search(r"minSdk\s*=\s*23\b", gradle) is not None,
     "Java 17": "JavaVersion.VERSION_17" in gradle and 'jvmTarget = "17"' in gradle,
-    "Android version 1.6.0": 'versionName = "1.6.0"' in gradle and "versionCode = 165" in gradle,
+    "Android version 1.6.5": 'versionName = "1.6.5"' in gradle and "versionCode = 170" in gradle,
     "native CH34x serial session": (ROOT / "app/src/main/java/id/ac/uns/soilintellisense/Ch34xSerialSession.kt").is_file() and "Ch34xSerialSession.open" in main,
     "USB serial library dependency pinned": 'com.github.mik3y:usb-serial-for-android:3.12.0' in gradle and "https://jitpack.io" in read("settings.gradle.kts"),
     "CH34x driver selected through default prober": "UsbSerialProber.getDefaultProber().probeDevice(device)" in read("app/src/main/java/id/ac/uns/soilintellisense/Ch34xSerialSession.kt"),
@@ -94,21 +95,23 @@ checks = {
     "history shows temperature moisture and fertility": all(x in main for x in ['Suhu tanah: ${SoilScience.fmt(r.temperature', 'Kelembapan: ${SoilScience.fmt(r.moisture', 'Fertility meter: ${SoilScience.fmt(r.fertility']),
     "saved measurement detail shows all sensor-only fields": all(x in main for x in ['parameterRow(saved, "Suhu tanah"', 'parameterRow(saved, "Kelembapan tanah"', 'parameterRow(saved, "Fertility meter"']),
     "USB calibration test is wired into build workflow": 'bash tools/test_sensor_calibration_math.sh' in workflow and (ROOT / 'tools/test_sensor_calibration_math.sh').is_file(),
-    "SQLite schema v6 preserves old records and adds saved report archive": 'DB_VERSION = 6' in db and 'CREATE TABLE IF NOT EXISTS saved_reports' in db and 'if (oldVersion < 6) createSavedReportsTable(db)' in db and 'CropReferenceSeed.createTables(db)' in db and 'CropReferenceSeed.seed(db)' in db and 'safeAddColumn(db, TABLE_READINGS, "fertility REAL")' in db and 'safeAddColumn(db, TABLE_READINGS, "raw_frame TEXT")' in db and 'UPDATE calibration SET slope=' in db,
-    "build artifact path present": 'Soil-IntelliSense Android v1.6.0.apk' in workflow,
+    "SQLite schema v7 preserves old records, saved reports and adds planting geometry": 'DB_VERSION = 7' in db and 'row_spacing_m REAL NOT NULL DEFAULT 0' in db and 'establishment_pct REAL NOT NULL DEFAULT 90' in db and 'if (oldVersion < 7)' in db and 'CREATE TABLE IF NOT EXISTS saved_reports' in db and 'if (oldVersion < 6) createSavedReportsTable(db)' in db and 'CropReferenceSeed.createTables(db)' in db and 'CropReferenceSeed.seed(db)' in db and 'safeAddColumn(db, TABLE_READINGS, "fertility REAL")' in db and 'safeAddColumn(db, TABLE_READINGS, "raw_frame TEXT")' in db and 'UPDATE calibration SET slope=' in db,
+    "build artifact path present": 'Soil-IntelliSense Android v1.6.5.apk' in workflow,
     "no Internet permission": 'android.permission.INTERNET' not in manifest,
     "no WebView dependency": "android.webkit" not in main and "androidx.webkit" not in gradle,
     "no PWA or gateway folders": not any((ROOT / name).exists() for name in ["pwa-local-only", "local-gateway", "esp32_gateway"]),
     "native farm/analysis/history/report screens": all(x in main for x in ["renderFarms", "renderAnalysis", "renderHistory", "renderReport"]),
     "native bottom navigation and drawer": all(x in main for x in ["Pantau", "Lahan", "Ukur", "Riwayat", "buildDrawer"]),
     "bottom navigation includes compare screen": "Screen.HOME, Screen.FARMS, Screen.MEASURE, Screen.HISTORY, Screen.COMPARE" in main,
-    "reference seed version 2 refreshes bundled tables": 'const val VERSION = 2' in seed,
+    "reference seed version 4 refreshes crop and planting references": 'const val VERSION = 4' in seed and "seedSeasonalCrops(db)" in seed and "seedAdditionalHorticulture(db)" in seed,
+    "Planting geometry persisted, reference spacing displayed, and used in farm form": all(x in main for x in ["Jarak antarbaris", "Jarak dalam baris", "Luas efektif tertanami", "Kebutuhan benih/bibit (+cadangan)", "Acuan jarak:"]) and all(x in db for x in ["row_spacing_m", "plant_spacing_m", "effective_area_pct", "establishment_pct", "seed_reserve_pct", "planting_pattern"]),
+    "Planting estimate utility handles geometry, triangular layout and stand survival": all(x in read("app/src/main/java/id/ac/uns/soilintellisense/PlantingMath.kt") for x in ["densityPerHa", "expectedEstablished", "seedlingRequirement", "effectiveAreaM2", "geometryFactor"]) and "Segitiga/hexagonal" in main,
     "SQLite crop/SOP reference database": all(x in db for x in ["crop_profiles", "sop_groups", "sop_products", "sop_events", "classification_rules", "lime_radius_rules", "awc_rules", "model_parameters"]),
     "all nine crop profiles seeded": all(x in read("app/src/main/java/id/ac/uns/soilintellisense/CropReferenceSeed.kt") for x in ["coconut_dalam", "coconut_hybrid", "coconut_genjah", "oilpalm", "cocoa", "coffee_arabica", "coffee_robusta", "coffee_liberica", "coffee_excelsa"]),
     "complete TBM/TM and peat fertilizer tables": all(x in read("app/src/main/java/id/ac/uns/soilintellisense/CropReferenceSeed.kt") for x in ["tbm1", "tbm2", "tbm3", "soilType", "TM 21–25 tahun (gambut)"]),
     "method-specific P/K and EC ranges": all(x in read("app/src/main/java/id/ac/uns/soilintellisense/CropReferenceSeed.kt") for x in ["bray1", "bray2", "olsen", "exchangeable", "hcl", "4000.0"]),
     "N available-to-total model": "n_available_fraction" in read("app/src/main/java/id/ac/uns/soilintellisense/CropReferenceSeed.kt") and "availableMgKg /" not in science and "sensor / fraction / 10000.0" in science,
-    "sensor correction ceiling and threshold model": "sensor_max_reduction" in read("app/src/main/java/id/ac/uns/soilintellisense/CropReferenceSeed.kt") and "max(1.0-maxReduction" in science,
+    "sensor correction ceiling and nutrient/EC threshold model": "sensor_max_reduction" in read("app/src/main/java/id/ac/uns/soilintellisense/CropReferenceSeed.kt") and "ec_sensor_critical" in read("app/src/main/java/id/ac/uns/soilintellisense/CropReferenceSeed.kt") and "max(1.0-maxReduction" in science and "criticalEc" in science and "strengthenByEc" in science,
     "NPK nutrient-equivalent simulation": all(x in science for x in ["NpkSimulation", "compound", "residualUrea", "residualSp36", "residualKcl"]),
     "palm-circle dolomite equation": all(x in science for x in ["PI * radius * radius", "buffer * .0005 * soilMass", "areaFraction"]),
     "PWP-FC, buffer pH and regression calibration": all(x in db for x in ["savePwpFcCalibration", "savePhBufferCalibration", "saveRegressionCalibration", "rmse", "mae", "bias"]),
@@ -126,11 +129,21 @@ checks = {
     "local reminder scheduling and cancellation": "SoilReminderScheduler.schedule(this" in main and "SoilReminderScheduler.cancel(this)" in main and "Buat Pengingat dari Jadwal Rekomendasi" in main,
     "reminders rescheduled after device reboot": "SoilReminderBootReceiver" in manifest and "restoreAfterBoot" in read("app/src/main/java/id/ac/uns/soilintellisense/SoilReminder.kt"),
     "Android 13 notification permission declared": "android.permission.POST_NOTIFICATIONS" in manifest,
-    "current app version consistent across splash drawer and about": all(x in main for x in ["v1.6.0 · Native Android", "Native Android · v1.6.0", "Soil-IntelliSense Native Android v1.6.0"]),
+    "current app version consistent across splash drawer and about": all(x in main for x in ["v1.6.5 · Native Android", "Native Android · v1.6.5", "Soil-IntelliSense Native Android v1.6.5"]),
+    "eight-parameter suitability engine exists": all(x in suitability for x in ["data class Assessment", "fun assess(", "Sangat sesuai", "Sesuai marginal", "Fertility Index", "faktor pembatas maksimum"]),
+    "suitability card is additive on analysis and detail screens": main.count("addSuitabilityCard(body, farm, reading)") == 2,
+    "suitability included in generated PDF": all(x in main for x in ["Kelas kesesuaian komoditas (delapan parameter sensor)", "CropSuitability.assess(farm, reading, db)"]),
+    "fertilizer recommendation engine remains separate": "val rec=SoilScience.recommendation(farm,reading,db)" in main and "fun recommendation(" in science,
+    "suitability regression test wired into CI": "bash tools/test_crop_suitability.sh" in workflow and (ROOT / "tools/test_crop_suitability.sh").is_file(),
     "first-use guide is shown only once and offers clear workflow": all(x in main for x in ["first_use_guide_seen", "showFirstUseGuide()", "1. Buat profil lahan", "2. Ukur kondisi tanah", "3. Periksa hasil dan rekomendasi"]),
     "history supports farm and date range filters": all(x in main for x in ["historyFarmFilterId", "historyFromDay", "historyToDay", "showDayPicker(historyFromDay)", "Reset semua filter"]),
     "chart supports parameter and date filters": all(x in main for x in ["chartParameterFilter", "chartFromDay", "chartToDay", "Semua 8 parameter", "SoilEightParameterChart(this, readings, chartParameterFilter)"]),
     "comparison warns about different measurement dates": "tanggal pengukuran antar-lahan berbeda" in main,
+    "crop category picker exposes all five groups": all(x in seed for x in ["Tanaman Perkebunan", "Tanaman Pangan", "Serealia", "Umbi-umbian", "Hortikultura"]) and "categorySpinner" in main,
+    "seasonal crops use month age and cycle dose units": all(x in science for x in ["bulan sejak tanam", "g/tanaman/siklus", "kg/ha/musim"]) and "plantAge > 36.0" in main,
+    "seasonal crops do not use perennial dolomite circle model": "if (isSeasonalCrop(farm.cropCode)) null else estimateDolomite" in science,
+    "ZA 21 percent N is included in product registry and nutrient balance": 'Triple("za", "ZA 21% N", .21 to "n")' in seed and '"za" -> n += product.gramsPerTreeYear*.21' in science,
+    "crop group regression checks are wired into workflow": "python3 tools/test_crop_groups.py" in workflow and (ROOT / "tools/test_crop_groups.py").is_file(),
 }
 # Assert that no previous product identifier remains in source text or file paths.
 # Fragments are assembled so the rejected word is not embedded in this check itself.
