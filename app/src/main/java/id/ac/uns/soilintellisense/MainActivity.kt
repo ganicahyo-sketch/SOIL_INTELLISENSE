@@ -1643,7 +1643,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderAbout(body: LinearLayout) {
         addPageIntro(body, "Tentang Soil-IntelliSense", "Soil Intelligence")
-        val c = card(); c.addView(label("Soil-IntelliSense Native Android v1.6.0", 18f, GREEN, true)); c.addView(label("Aplikasi pemantauan kondisi tanah, interpretasi kesuburan, rekomendasi pemupukan, dan pencatatan pengukuran.", 13f, TEXT, false)); c.addView(label("Dibangun untuk mendukung pengamatan lapangan dan penyimpanan data lokal.", 12f, MUTED, false)); body.addView(c)
+        val c = card(); c.addView(label("Soil-IntelliSense Native Android v1.6.0", 18f, GREEN, true)); c.addView(label("Aplikasi pemantauan kondisi tanah, interpretasi kesuburan, rekomendasi pemupukan, dan pencatatan pengukuran.", 13f, TEXT, false)); c.addView(label("Dibangun untuk mendukung pengamatan lapangan dan penyimpanan data lokal.", 12f, MUTED, false)); c.addView(label("Pembuat: Gani Cahyo_UNS@2026", 12f, GREEN, true)); body.addView(c)
     }
 
     private fun renderHelp(body: LinearLayout) {
@@ -2439,6 +2439,7 @@ class MainActivity : AppCompatActivity() {
             beginPage()
             wrapped("LAPORAN ANALISIS TANAH", titlePaint, lineGap = 7f)
             wrapped("Soil-IntelliSense · ${formatDate(createdAt)}", mutedPaint)
+            wrapped("Dibuat oleh: Gani Cahyo_UNS@2026", mutedPaint)
             y += 8f
             section("1. Identitas lahan dan pengukuran")
             field("Nama lahan", farm.name)

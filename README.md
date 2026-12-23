@@ -41,3 +41,8 @@ Source dan pengujian offline dijalankan di lingkungan ini. APK belum dikompilasi
 - VersionName: `1.6.0`
 - VersionCode: `165`
 - Database SQLite: schema v6
+
+
+## Pembuat
+- **Gani Cahyo_UNS@2026**
+- Kredit ditampilkan di menu Tentang Aplikasi dan pada identitas laporan PDF.

@@ -22,3 +22,8 @@
 - VersionName: 1.6.0
 - VersionCode: 165
 - SQLite schema: v6
+
+## Kredit pembuat
+- Menambahkan identitas pembuat **Gani Cahyo_UNS@2026** pada menu Tentang Aplikasi.
+- Identitas pembuat juga ditampilkan pada bagian awal setiap laporan PDF.
+- Perubahan ini tidak mengubah Application ID, versionName, versionCode, database, maupun fitur Estate.
