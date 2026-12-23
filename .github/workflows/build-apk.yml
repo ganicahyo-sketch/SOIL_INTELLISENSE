@@ -102,6 +102,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 tools/preflight.py
+          python3 tools/test_author_credit.py
           python3 tools/test_agronomy.py
           python3 tools/test_report_archive.py
           kotlinc -version
