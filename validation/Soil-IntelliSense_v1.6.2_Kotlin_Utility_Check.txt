@@ -1,0 +1,2 @@
+PASS: PlantingMath.kt compiled with Kotlin compiler 1.9.0 as a standalone Kotlin source unit.
+LIMITATION: MainActivity and Android SQLite integration were not compiled because Android SDK/Gradle/Gradle Wrapper are unavailable in this environment.

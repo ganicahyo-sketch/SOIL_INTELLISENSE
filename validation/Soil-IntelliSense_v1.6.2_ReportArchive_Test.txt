@@ -1,0 +1,12 @@
+PASS  schema v7 and additive v5/v6 migrations preserve saved report archive and add planting fields
+PASS  saved report metadata has persistent file path and measurement date
+PASS  saved report CRUD methods exist
+PASS  PDF is archived only after it has been written
+PASS  review opens PDF and deletion removes file plus archive metadata
+PASS  PDF has A4 page dimensions, 14 pt title and 11 pt body
+PASS  embedded Arial-compatible font files and license exist
+PASS  backup includes report PDFs with SHA-256 and restores new paths
+PASS  existing farm and measurement rows survive archive-table migration
+PASS  saved report metadata can be inserted, queried and deleted
+PASS  deleting report metadata does not delete measurement history
+REPORT ARCHIVE TESTS PASSED: 11 checks

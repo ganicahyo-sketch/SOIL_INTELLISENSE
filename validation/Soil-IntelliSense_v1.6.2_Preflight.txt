@@ -1,0 +1,115 @@
+PASS  new branded native application id
+PASS  new branded native namespace
+PASS  compile SDK 35
+PASS  min SDK 23
+PASS  Java 17
+PASS  Android version 1.6.3
+PASS  native CH34x serial session
+PASS  USB serial library dependency pinned
+PASS  CH34x driver selected through default prober
+PASS  serial line coding matches working APK
+PASS  serial write uses 700 ms without unsupported CH34x purge
+PASS  serial read uses 180 ms chunks and 1300 ms transaction timeout
+PASS  Modbus transactions read sequentially on one worker
+PASS  USB permission request has bounded timeout
+PASS  cold-start USB discovery retries delayed OTG enumeration
+PASS  TX and RX are sequential on the same session
+PASS  all four known CH34x PIDs are supported
+PASS  Modbus protocol tests are wired into CI
+PASS  report archive tests are wired into CI
+PASS  USB RX/TX diagnostics visible
+PASS  USB status differentiates detected, opened, TX, RX and parsed data
+PASS  single serial worker is session-scoped
+PASS  poll loop respects manual reads and 1-second idle cadence
+PASS  manual poll retry action is available from Measure and Sensor screens
+PASS  TX attempts failures and worker liveness are reported separately
+PASS  USB Host optional
+PASS  native launcher declared
+PASS  PWA Activity removed from runtime
+PASS  no WebView navigation in launcher
+PASS  native SQLite schema
+PASS  N available converted using 6.3 percent
+PASS  pH range validated
+PASS  native navigation drawer
+PASS  history records can be updated and deleted
+PASS  fertilizer analysis can select historical measurement
+PASS  single drawer entry remains in bottom navigation
+PASS  native charts
+PASS  PDF export
+PASS  reports auto-archived in SQLite and can be reviewed or deleted
+PASS  professional PDF typography and pagination
+PASS  backup includes archived report PDF files
+PASS  CSV export
+PASS  manual input records only genuinely applied calibration
+PASS  local DB foreign-key cascades enabled
+PASS  EC calibration separated by unit
+PASS  FileProvider paths configured
+PASS  native screen shows saved sensor parameters
+PASS  measure screen exposes all eight USB parameters
+PASS  USB frames update the measure page live
+PASS  USB frames update Pantau live in place
+PASS  Pantau shows soil temperature, moisture and fertility meter
+PASS  Pantau hides stale SQLite values while USB is connected
+PASS  drawer includes Pengukuran screen
+PASS  Pantau live freshness timer is scheduled and stopped on destroy
+PASS  USB measurement has automatic persistence plus immediate save
+PASS  calibration dialog shows only the selected model fields
+PASS  brand Soil-IntelliSense in manifest
+PASS  vendor USB IDs included
+PASS  USB attach registration filter
+PASS  Modbus RTU primary and fallback request bytes are exact
+PASS  Modbus CRC and eight-register mapping tested
+PASS  USB readings use shared calibration math
+PASS  USB EC calibration handles both supported units
+PASS  USB persists exact parameters that were actually corrected
+PASS  Pantau exposes per-parameter calibration status
+PASS  history shows temperature moisture and fertility
+PASS  saved measurement detail shows all sensor-only fields
+PASS  USB calibration test is wired into build workflow
+PASS  SQLite schema v7 preserves old records, saved reports and adds planting geometry
+PASS  build artifact path present
+PASS  no Internet permission
+PASS  no WebView dependency
+PASS  no PWA or gateway folders
+PASS  native farm/analysis/history/report screens
+PASS  native bottom navigation and drawer
+PASS  bottom navigation includes compare screen
+PASS  reference seed version 4 refreshes crop and planting references
+PASS  Planting geometry persisted, reference spacing displayed, and used in farm form
+PASS  Planting estimate utility handles geometry, triangular layout and stand survival
+PASS  SQLite crop/SOP reference database
+PASS  all nine crop profiles seeded
+PASS  complete TBM/TM and peat fertilizer tables
+PASS  method-specific P/K and EC ranges
+PASS  N available-to-total model
+PASS  sensor correction ceiling and threshold model
+PASS  NPK nutrient-equivalent simulation
+PASS  palm-circle dolomite equation
+PASS  PWP-FC, buffer pH and regression calibration
+PASS  AWC interpretation requires PWP-FC
+PASS  latest agronomy documentation bundled
+PASS  manual data stores laboratory methods and raw values
+PASS  USB stores raw sensor data and exact calibration results
+PASS  detail screen follows historical reading selected in analysis
+PASS  EC normalized to µS/cm for trend and farm comparison
+PASS  report supports selecting a historical reading for PDF
+PASS  local database backup includes SHA-256 manifest
+PASS  restore validates SQLite integrity and required tables
+PASS  restore has explicit confirmation, rollback, and reminder reschedule
+PASS  backup and restore exposed through Android document picker
+PASS  local reminder scheduling and cancellation
+PASS  reminders rescheduled after device reboot
+PASS  Android 13 notification permission declared
+PASS  current app version consistent across splash drawer and about
+PASS  first-use guide is shown only once and offers clear workflow
+PASS  history supports farm and date range filters
+PASS  chart supports parameter and date filters
+PASS  comparison warns about different measurement dates
+PASS  crop category picker exposes all five groups
+PASS  seasonal crops use month age and cycle dose units
+PASS  seasonal crops do not use perennial dolomite circle model
+PASS  ZA 21 percent N is included in product registry and nutrient balance
+PASS  crop group regression checks are wired into workflow
+PASS  previous brand identifier absent from source and paths
+
+PRE-FLIGHT PASSED: 113 checks and 6 XML files validated.

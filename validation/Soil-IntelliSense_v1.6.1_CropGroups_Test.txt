@@ -1,0 +1,14 @@
+PASS  13 seasonal crops are distributed across four requested groups
+PASS  crop groups include perennial/plantation category without removing it
+PASS  each seasonal crop has a seeded profile
+PASS  all seasonal crop doses use one-cycle age group
+PASS  ZA is recorded with its nitrogen fraction
+PASS  kg/ha reference doses convert to grams per plant/cycle
+PASS  actual population adjustment preserves the original kg/ha rate
+PASS  seasonal dose displays use cycle and hectare-per-season units
+PASS  perennial products retain g/tree/year units
+PASS  perennial dolomite geometry is skipped for seasonal crops
+PASS  farm dialog accepts seasonal age in months and caps supported SOP age
+PASS  farm dialog offers crop category and dependent crop selector
+PASS  report distinguishes seasonal from annual fertilizer schedule
+CROP GROUP TESTS PASSED: 13 source and unit assertions

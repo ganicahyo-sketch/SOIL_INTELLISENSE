@@ -14,7 +14,8 @@ data class FarmRecord(
     val phase: String = "Menghasilkan", val population: Double, val npkGrade: String = "15-15-15",
     val bufferCapacity: Double = 1.0, val bulkDensity: Double = 1.2,
     val limeRadiusM: Double = 2.0, val dolomiteCce: Double = 100.0, val active: Boolean = false,
-    val region: String = "Jawa", val address: String = "", val notes: String = "", val limeDepthCm: Double = 30.0
+    val region: String = "Jawa", val address: String = "", val notes: String = "", val limeDepthCm: Double = 30.0,
+    val rowSpacingM: Double = 0.0, val plantSpacingM: Double = 0.0, val plantingPattern: String = "rectangular", val effectiveAreaPct: Double = 85.0, val establishmentPct: Double = 90.0, val seedReservePct: Double = 10.0
 )
 
 data class CalibrationPair(val sensor: Double, val reference: Double)
@@ -47,7 +48,7 @@ data class SoilReading(
 class SoilIntelliSenseLocalDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
     companion object {
         private const val DB_NAME = "soil_intellisense_native.db"
-        private const val DB_VERSION = 6
+        private const val DB_VERSION = 7
         private const val TABLE_FARMS = "farms"
         private const val TABLE_READINGS = "readings"
         private const val TABLE_CALIBRATION = "calibration"
@@ -75,7 +76,7 @@ class SoilIntelliSenseLocalDb(context: Context) : SQLiteOpenHelper(context, DB_N
             lime_radius_m REAL NOT NULL DEFAULT 2.0, dolomite_cce REAL NOT NULL DEFAULT 100,
             active INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
             region TEXT NOT NULL DEFAULT 'Jawa', address TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
-            lime_depth_cm REAL NOT NULL DEFAULT 30)""")
+            lime_depth_cm REAL NOT NULL DEFAULT 30, row_spacing_m REAL NOT NULL DEFAULT 0, plant_spacing_m REAL NOT NULL DEFAULT 0, effective_area_pct REAL NOT NULL DEFAULT 85, establishment_pct REAL NOT NULL DEFAULT 90, seed_reserve_pct REAL NOT NULL DEFAULT 10, planting_pattern TEXT NOT NULL DEFAULT 'rectangular')""")
         db.execSQL("""CREATE TABLE readings (
             id INTEGER PRIMARY KEY AUTOINCREMENT, farm_id INTEGER NOT NULL,
             measured_at INTEGER NOT NULL, nitrogen REAL, phosphorus REAL, potassium REAL,
@@ -132,6 +133,15 @@ class SoilIntelliSenseLocalDb(context: Context) : SQLiteOpenHelper(context, DB_N
             db.execSQL("UPDATE calibration SET slope=(value_high-value_low)/(raw_high-raw_low), intercept=value_low-((value_high-value_low)/(raw_high-raw_low))*raw_low, min_x=MIN(raw_low,raw_high), max_x=MAX(raw_low,raw_high) WHERE ABS(raw_high-raw_low)>0")
         }
         if (oldVersion < 6) createSavedReportsTable(db)
+        if (oldVersion < 7) {
+            safeAddColumn(db, TABLE_FARMS, "row_spacing_m REAL NOT NULL DEFAULT 0")
+            safeAddColumn(db, TABLE_FARMS, "plant_spacing_m REAL NOT NULL DEFAULT 0")
+            safeAddColumn(db, TABLE_FARMS, "effective_area_pct REAL NOT NULL DEFAULT 85")
+            safeAddColumn(db, TABLE_FARMS, "establishment_pct REAL NOT NULL DEFAULT 90")
+            safeAddColumn(db, TABLE_FARMS, "seed_reserve_pct REAL NOT NULL DEFAULT 10")
+            safeAddColumn(db, TABLE_FARMS, "planting_pattern TEXT NOT NULL DEFAULT 'rectangular'")
+            db.execSQL("UPDATE farms SET planting_pattern='triangular' WHERE crop_code IN ('coconut_dalam','coconut_hybrid','coconut_genjah','oilpalm')")
+        }
         // v5 installs/refreshes the native crop, SOP, classification and model reference tables.
         // Operational farms, readings and calibrations are not dropped or rewritten.
         CropReferenceSeed.createTables(db)
@@ -167,6 +177,7 @@ class SoilIntelliSenseLocalDb(context: Context) : SQLiteOpenHelper(context, DB_N
             put("lime_radius_m", farm.limeRadiusM); put("dolomite_cce", farm.dolomiteCce)
             put("active", if (farm.active) 1 else 0); put("region", farm.region); put("address", farm.address)
             put("notes", farm.notes); put("lime_depth_cm", farm.limeDepthCm)
+            put("row_spacing_m", farm.rowSpacingM); put("plant_spacing_m", farm.plantSpacingM); put("effective_area_pct", farm.effectiveAreaPct); put("establishment_pct", farm.establishmentPct); put("seed_reserve_pct", farm.seedReservePct); put("planting_pattern", farm.plantingPattern)
             if (farm.id == 0L) put("created_at", System.currentTimeMillis())
         }
         return if (farm.id == 0L) writableDatabase.insertOrThrow(TABLE_FARMS, null, v) else {
@@ -343,7 +354,7 @@ class SoilIntelliSenseLocalDb(context: Context) : SQLiteOpenHelper(context, DB_N
         areaHa=getDouble(getColumnIndexOrThrow("area_ha")),plantAge=getDouble(getColumnIndexOrThrow("plant_age")),soilType=getString(getColumnIndexOrThrow("soil_type")),phase=getString(getColumnIndexOrThrow("phase")),
         population=getDouble(getColumnIndexOrThrow("population")),npkGrade=getString(getColumnIndexOrThrow("npk_grade")),bufferCapacity=getDouble(getColumnIndexOrThrow("buffer_capacity")),bulkDensity=getDouble(getColumnIndexOrThrow("bulk_density")),
         limeRadiusM=getDouble(getColumnIndexOrThrow("lime_radius_m")),dolomiteCce=getDouble(getColumnIndexOrThrow("dolomite_cce")),active=getInt(getColumnIndexOrThrow("active"))==1,
-        region=getString(getColumnIndexOrThrow("region")),address=getString(getColumnIndexOrThrow("address")),notes=getString(getColumnIndexOrThrow("notes")),limeDepthCm=getDouble(getColumnIndexOrThrow("lime_depth_cm"))
+        region=getString(getColumnIndexOrThrow("region")),address=getString(getColumnIndexOrThrow("address")),notes=getString(getColumnIndexOrThrow("notes")),limeDepthCm=getDouble(getColumnIndexOrThrow("lime_depth_cm")),rowSpacingM=getDouble(getColumnIndexOrThrow("row_spacing_m")),plantSpacingM=getDouble(getColumnIndexOrThrow("plant_spacing_m")),effectiveAreaPct=getDouble(getColumnIndexOrThrow("effective_area_pct")),establishmentPct=getDouble(getColumnIndexOrThrow("establishment_pct")),seedReservePct=getDouble(getColumnIndexOrThrow("seed_reserve_pct")),plantingPattern=getString(getColumnIndexOrThrow("planting_pattern"))
     )
     private fun android.database.Cursor.toReading() = SoilReading(
         id=getLong(getColumnIndexOrThrow("id")),farmId=getLong(getColumnIndexOrThrow("farm_id")),measuredAt=getLong(getColumnIndexOrThrow("measured_at")),nitrogen=numberOrNull("nitrogen"),

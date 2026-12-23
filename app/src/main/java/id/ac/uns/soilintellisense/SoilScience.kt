@@ -124,14 +124,26 @@ object SoilScience {
         return ClassResult(label, "$note ${rule.note}", "AWC ternormalisasi dari PWP–FC")
     }
 
+    fun isSeasonalCrop(crop: String): Boolean = CropReferenceSeed.isSeasonalCrop(crop)
+    fun ageUnitLabel(crop: String): String = if (isSeasonalCrop(crop)) "bulan sejak tanam" else "tahun"
+    fun dosePerPlantUnit(crop: String): String = if (isSeasonalCrop(crop)) "g/tanaman/siklus" else "g/pohon/tahun"
+    fun dosePerHaUnit(crop: String): String = if (isSeasonalCrop(crop)) "kg/ha/musim" else "kg/ha/tahun"
+    fun ageDisplay(farm: FarmRecord): String = "${fmt(farm.plantAge, 1)} ${ageUnitLabel(farm.cropCode)}"
+
     fun population(crop: String, db: SoilIntelliSenseLocalDb? = null): Double = db?.cropProfile(crop)?.population ?: when(crop) {
         "coconut_dalam", "coconut", "oilpalm" -> 143.0; "coconut_hybrid", "coconut_genjah" -> 180.0; "cocoa" -> 1100.0
-        "coffee_arabica" -> 2000.0; "coffee_robusta" -> 1667.0; "coffee_liberica", "coffee_excelsa" -> 1111.0; else -> 143.0
+        "coffee_arabica" -> 2000.0; "coffee_robusta" -> 1667.0; "coffee_liberica", "coffee_excelsa" -> 1111.0
+        "rice_lowland" -> 160000.0; "soybean" -> 333333.0; "peanut" -> 200000.0; "maize", "sorghum" -> 71400.0
+        "cassava" -> 10000.0; "sweetpotato" -> 50000.0; "potato" -> 40000.0; "chili_red", "tomato" -> 20000.0
+        "shallot", "garlic" -> 250000.0; "cabbage" -> 25000.0; else -> 143.0
     }
 
     fun cropLabel(code: String, db: SoilIntelliSenseLocalDb? = null): String = db?.cropProfile(code)?.label ?: when(code) {
         "coconut_dalam", "coconut" -> "Kelapa Dalam"; "coconut_hybrid" -> "Kelapa Hibrida"; "coconut_genjah" -> "Kelapa Genjah"; "oilpalm" -> "Kelapa Sawit"; "cocoa" -> "Kakao"
-        "coffee_arabica" -> "Kopi Arabika"; "coffee_robusta" -> "Kopi Robusta"; "coffee_liberica" -> "Kopi Liberika"; "coffee_excelsa" -> "Kopi Ekselsa"; else -> "Komoditas lain"
+        "coffee_arabica" -> "Kopi Arabika"; "coffee_robusta" -> "Kopi Robusta"; "coffee_liberica" -> "Kopi Liberika"; "coffee_excelsa" -> "Kopi Ekselsa"
+        "rice_lowland" -> "Padi Sawah"; "soybean" -> "Kedelai"; "peanut" -> "Kacang Tanah"; "maize" -> "Jagung"; "sorghum" -> "Sorgum"
+        "cassava" -> "Ubi Kayu"; "sweetpotato" -> "Ubi Jalar"; "potato" -> "Kentang"; "chili_red" -> "Cabai Merah"
+        "shallot" -> "Bawang Merah"; "garlic" -> "Bawang Putih"; "cabbage" -> "Kubis"; "tomato" -> "Tomat"; else -> "Komoditas lain"
     }
 
     fun limeRadius(crop: String, age: Double, db: SoilIntelliSenseLocalDb? = null): Double = db?.limeRadius(crop, age, fallbackLimeRadius(crop, age)) ?: fallbackLimeRadius(crop, age)
@@ -183,6 +195,10 @@ object SoilScience {
                 totals[p.code] = p to ((old?.second ?: 0.0) + p.amount)
             } }
             totals.values.map { it.first.copy(amount = it.second) }
+        } else if (isSeasonalCrop(farm.cropCode)) {
+            // Preserve the hectare rate if the user edits the actual stand population.
+            val actualPopulation = farm.population.takeIf { it > 0.0 } ?: profile.population
+            group!!.products.map { product -> product.copy(amount = product.amount * profile.population / actualPopulation) }
         } else group!!.products
         val sensorN = reading?.nitrogen?.takeIf { reading.source.contains("usb-soil-meter-8in1") || reading.source.startsWith("manual") && reading.nitrogenTotalPct == null }
         val sensorP = reading?.phosphorus?.takeIf { reading.pMethod == "sensor" }
@@ -190,6 +206,7 @@ object SoilScience {
         val criticalN = db.modelParameter("n_sensor_critical", 126.0)
         val criticalP = db.modelParameter("p_sensor_critical", 6.6)
         val criticalK = db.modelParameter("k_sensor_critical", 78.2)
+        val criticalEc = db.modelParameter("ec_sensor_critical", 2000.0)
         val maxReduction = db.modelParameter("sensor_max_reduction", .30)
         fun factor(value: Double?, critical: Double, enabled: Boolean, label: String): FactorDetail {
             if (!enabled || value == null || !value.isFinite() || value < 0) return FactorDetail(label,value,critical,1.0,0.0,"Tidak dikoreksi: nilai sensor tidak tersedia atau sumber berasal dari laboratorium.")
@@ -197,9 +214,17 @@ object SoilScience {
             val reason = if (f < 1.0) "Nilai ${fmt(value,1)} dibanding ambang kerja ${fmt(critical,1)}; pengurangan dibatasi maksimum ${fmt(maxReduction*100,0)}%." else "Nilai belum melampaui ambang kerja ${fmt(critical,1)}; dosis dasar tidak dikurangi."
             return FactorDetail(label,value,critical,f,(1-f)*100,reason)
         }
-        val fN = factor(sensorN,criticalN,sensorN!=null,"N")
-        val fP = factor(sensorP,criticalP,sensorP!=null,"P₂O₅")
-        val fK = factor(sensorK,criticalK,sensorK!=null,"K₂O")
+        val ecUs = reading?.takeIf { it.ecMethod == "sensor" }?.let { r -> r.ec?.let { if (r.ecUnit == "ds") it * 1000.0 else it } }
+        val fEC = factor(ecUs,criticalEc,ecUs!=null,"EC (µS/cm) · penguat koreksi")
+        fun strengthenByEc(nutrient: FactorDetail): FactorDetail {
+            // Never use EC to reduce a nutrient that is still in the low class.
+            if (nutrient.factor >= 1.0 || fEC.factor >= 1.0) return nutrient
+            val finalFactor = max(1.0-maxReduction, min(nutrient.factor, fEC.factor))
+            return nutrient.copy(factor=finalFactor,reductionPct=(1-finalFactor)*100,reason=nutrient.reason + " Faktor EC ${fmt(ecUs,1)} µS/cm memperkuat koreksi yang sudah dipicu oleh status unsur ini.")
+        }
+        val fN = strengthenByEc(factor(sensorN,criticalN,sensorN!=null,"N"))
+        val fP = strengthenByEc(factor(sensorP,criticalP,sensorP!=null,"P₂O₅"))
+        val fK = strengthenByEc(factor(sensorK,criticalK,sensorK!=null,"K₂O"))
         val factors = mapOf("n" to fN.factor,"p" to fP.factor,"k" to fK.factor)
         val original = baseRows.map { p -> ProductDose(p.name,p.amount,"SOP ${profile.label}",p.code,p.element,p.amount,1.0) }
         val adjusted = baseRows.map { p ->
@@ -210,6 +235,7 @@ object SoilScience {
             var n=0.0; var p=0.0; var k=0.0
             rows.forEach { product -> when(product.productCode) {
                 "urea" -> n += product.gramsPerTreeYear*.46
+                "za" -> n += product.gramsPerTreeYear*.21
                 "sp36" -> p += product.gramsPerTreeYear*.36
                 "tsp" -> p += product.gramsPerTreeYear*.46
                 "rp" -> p += product.gramsPerTreeYear*.28
@@ -227,9 +253,13 @@ object SoilScience {
         val correctedEvents = events.map { ev ->
             TbmEventDose(ev.month,ev.products.map { p -> val f = p.element?.let { factors[it] } ?: 1.0; ProductDose(p.name,p.amount*f,"Dosis kejadian TBM bulan ke-${ev.month}",p.code,p.element,p.amount,f) },ev.method)
         }
-        val lime = estimateDolomite(farm,reading?.ph,db)
+        // Annual/seasonal crops are not calculated with the perennial tree-circle dolomite model.
+        val lime = if (isSeasonalCrop(farm.cropCode)) null else estimateDolomite(farm,reading?.ph,db)
         val sopDolomite = adjusted.filter { it.productCode == "dolomite" }.sumOf { it.gramsPerTreeYear }
         val warnings = mutableListOf<String>()
+        if (isSeasonalCrop(farm.cropCode)) warnings += "Dosis acuan tanaman semusim dihitung dari kg/ha per musim tanam dan dikonversi ke g/tanaman/siklus berdasarkan populasi ideal. Populasi aktual, varietas, musim, jenis tanah, status P/K dan target hasil dapat mengubah kebutuhan."
+        if (isSeasonalCrop(farm.cropCode)) warnings += "Kalkulator dolomit piringan tidak digunakan untuk tanaman semusim; kebutuhan kapur perlu dihitung berbasis luas bedengan/lahan dan kebutuhan kapur hasil uji tanah."
+        if (farm.cropCode == "rice_lowland") warnings += "Dosis KCl padi menggunakan skenario jerami tidak dikembalikan. Pengembalian jerami ke lahan dapat menurunkan kebutuhan pupuk K."
         if (farm.cropCode == "coconut_hybrid" || farm.cropCode == "coconut_genjah") warnings += "Kelapa hibrida/genjah memakai dosis umum kelapa; belum tersedia tabel dosis varietas-spesifik pada basis referensi yang digunakan."
         if (farm.cropCode == "coffee_liberica" || farm.cropCode == "coffee_excelsa") warnings += "Dosis Liberika/Ekselsa memakai tabel umum kopi sebagai proksi, bukan SOP spesies-spesifik; verifikasi analisis tanah/daun dan rekomendasi daerah."
         if (farm.cropCode == "cocoa") warnings += "Dosis kakao merupakan acuan tentatif; kondisi penaung, curah hujan, sifat tanah dan target produksi memengaruhi kebutuhan aktual."
@@ -245,9 +275,10 @@ object SoilScience {
             add("EC tidak digunakan sebagai pengali dosis NPK karena tidak mengidentifikasi unsur tertentu.")
             add("Dosis pupuk NPK majemuk ditampilkan sebagai simulasi substitusi matematis; produk SOP tetap menjadi dasar rekomendasi.")
             if (eventStage != null) add("Sawit TBM disajikan sebagai jadwal bulanan, bukan dosis tahunan yang diratakan.")
+            if (isSeasonalCrop(farm.cropCode)) add("Dosis per tanaman diperoleh dari dosis hektaran dibagi populasi ideal; interpretasikan sebagai satu siklus tanam, bukan dosis tahunan.")
             addAll(warnings)
         }.joinToString(" ")
-        return Recommendation(ageLabel,source,method,schedule,freq,adjusted,lime.kgPerTree,note,original,correctedEvents,listOf(fN,fP,fK),npk,lime,nTarget,pTarget,kTarget,sopDolomite,warnings)
+        return Recommendation(ageLabel,source,method,schedule,freq,adjusted,lime?.kgPerTree,note,original,correctedEvents,listOf(fN,fP,fK,fEC),npk,lime,nTarget,pTarget,kTarget,sopDolomite,warnings)
     }
 
     /** Strict form: null means no correction was applied (missing/disabled/out-of-domain/invalid result). */

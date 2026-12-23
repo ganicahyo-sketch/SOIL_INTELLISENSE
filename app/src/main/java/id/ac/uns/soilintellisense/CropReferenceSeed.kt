@@ -8,7 +8,21 @@ import org.json.JSONObject
 /** Bundled agronomic reference tables in SQLite.
  * Assumptions and non-species-specific tables remain explicitly flagged. */
 object CropReferenceSeed {
-    const val VERSION = 2
+    const val VERSION = 4
+
+    /** Crop groups used by the native farm form. */
+    val categoryCodes: LinkedHashMap<String, List<String>> = linkedMapOf(
+        "Tanaman Perkebunan" to listOf("coconut_dalam", "coconut_hybrid", "coconut_genjah", "oilpalm", "cocoa", "coffee_arabica", "coffee_robusta", "coffee_liberica", "coffee_excelsa"),
+        "Tanaman Pangan" to listOf("rice_lowland", "soybean", "peanut"),
+        "Serealia" to listOf("maize", "sorghum"),
+        "Umbi-umbian" to listOf("cassava", "sweetpotato", "potato"),
+        "Sayuran" to listOf("chili_red", "chili_rawit", "shallot", "garlic", "cabbage", "tomato", "eggplant", "cucumber", "longbean", "spinach", "water_spinach", "lettuce", "mustard_green", "cauliflower", "broccoli", "carrot", "celery", "scallion", "bitter_gourd", "pumpkin", "paprika", "greenbean", "radish", "chayote"),
+        "Tanaman Buah" to listOf("melon", "watermelon", "cantaloupe", "avocado", "durian", "mango", "orange_siam", "guava", "papaya", "banana", "pineapple", "rambutan", "mangosteen", "jackfruit", "snakefruit", "grape", "apple", "longan", "lemon", "starfruit", "soursop", "duku", "dragonfruit", "passionfruit", "water_apple", "sapodilla", "breadfruit", "melinjo", "petai", "jengkol", "orange_pomelo", "orange_keprok", "sweet_orange"),
+    )
+
+    fun isSeasonalCrop(code: String): Boolean = code in setOf(
+        "rice_lowland", "soybean", "peanut", "maize", "sorghum", "cassava", "sweetpotato", "potato", "melon", "watermelon", "cantaloupe", "chili_red", "chili_rawit", "shallot", "garlic", "cabbage", "tomato", "eggplant", "cucumber", "longbean", "spinach", "water_spinach", "lettuce", "mustard_green", "cauliflower", "broccoli", "carrot", "celery", "scallion", "bitter_gourd", "pumpkin", "paprika", "greenbean", "radish", "chayote"
+    )
 
     fun createTables(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE IF NOT EXISTS crop_profiles (
@@ -50,11 +64,16 @@ object CropReferenceSeed {
     fun seed(db: SQLiteDatabase) {
         createTables(db)
         val seedVersion = db.rawQuery("SELECT value FROM settings WHERE key='reference_seed_version'", null).use { if (it.moveToFirst()) it.getString(0).toIntOrNull() ?: 0 else 0 }
-        if (seedVersion >= VERSION) return
+        if (seedVersion >= VERSION) {
+            // Targeted in-place model update: preserve existing farms, readings, calibrations,
+            // crop references, and other settings while enforcing the EC correction threshold.
+            db.execSQL("INSERT OR REPLACE INTO model_parameters(parameter,value,unit,note) VALUES('ec_sensor_critical',2000.0,'µS/cm','Ambang minimum EC sensor untuk memperkuat koreksi N/P/K yang sudah melewati ambang rendah: 2.000 µS/cm.')")
+            return
+        }
         db.beginTransaction()
         try {
             listOf("crop_profiles", "sop_groups", "sop_products", "sop_events", "sop_event_products", "fertilizer_products", "classification_rules", "lime_radius_rules", "awc_rules", "model_parameters").forEach { db.delete(it, null, null) }
-            seedProducts(db); seedCrops(db); seedClassifications(db); seedModelParameters(db); seedLimeRules(db); seedAwc(db)
+            seedProducts(db); seedCrops(db); seedSeasonalCrops(db); seedAdditionalHorticulture(db); seedClassifications(db); seedModelParameters(db); seedLimeRules(db); seedAwc(db)
             db.execSQL("INSERT OR REPLACE INTO settings(key,value) VALUES('reference_seed_version',?)", arrayOf(VERSION.toString()))
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
@@ -66,7 +85,7 @@ object CropReferenceSeed {
 
     private fun seedProducts(db: SQLiteDatabase) {
         val products = listOf(
-            Triple("urea", "Urea 46% N", .46 to "n"), Triple("sp36", "SP-36 36% P₂O₅", .36 to "p"),
+            Triple("urea", "Urea 46% N", .46 to "n"), Triple("za", "ZA 21% N", .21 to "n"), Triple("sp36", "SP-36 36% P₂O₅", .36 to "p"),
             Triple("kcl", "KCl 60% K₂O", .60 to "k"), Triple("tsp", "TSP 46% P₂O₅", .46 to "p"),
             Triple("mop", "MOP 60% K₂O", .60 to "k"), Triple("rp", "Rock Phosphate 28% P₂O₅", .28 to "p"),
             Triple("kieserite", "Kieserite", 0.0 to null), Triple("borax", "Borax", 0.0 to null),
@@ -166,6 +185,162 @@ object CropReferenceSeed {
         tmPeat.forEach { (range, age, products) -> group(db, "oilpalm", range.first, range.second, age, products, oilSource, oilMethod, "2–3 kali setahun; sesuaikan pembagian Urea/MOP, hujan dan analisis.", 2, "peat") }
     }
 
+
+    /** Seasonal crops use hectare-based reference rates converted to g/plant/cycle using ideal stand population. */
+    private fun seedSeasonalCrops(db: SQLiteDatabase) {
+        fun add(
+            code: String, label: String, population: Double, spacing: String, populationNote: String,
+            source: String, dosesKgHa: Map<String, Double>, method: String, schedule: String, splits: Int,
+            note: String
+        ) {
+            profile(db, code, label, population, spacing, populationNote, source, method, schedule, splits,
+                "Tanaman semusim. Populasi dan dosis merupakan baseline teknis; sesuaikan varietas, musim, hasil uji tanah, status P/K, dan target hasil. $note")
+            val perPlantCycle = dosesKgHa.mapValues { (_, kgHa) -> kgHa * 1000.0 / population }
+            group(db, code, 0.0, 36.0, "Satu musim tanam", perPlantCycle, source, method, schedule, splits,
+                notes = "Dosis sumber kg/ha/musim dikonversi menjadi g/tanaman/musim menggunakan populasi ideal ${fmtSeed(population)} tanaman/ha. $note")
+        }
+        val methodRow = "Pupuk dasar ditebar/ditugal merata sesuai jarak tanam; pupuk susulan ditempatkan di samping tanaman, tidak menempel pada batang/akar, lalu ditutup tanah. Hindari aplikasi menjelang hujan sangat lebat."
+        val riceSource = "BSIP/Kementerian Pertanian (2021), Dosis Pupuk N, P, K untuk Padi, Jagung dan Kedelai pada Lahan Sawah; padi target hasil 6–8 t/ha, P sedang, K sedang."
+        add("rice_lowland", "Padi Sawah", 160000.0, "25 × 25 cm (rumpun)", "Populasi kerja 160.000 rumpun/ha; sistem tegel; sesuaikan legowo dan jumlah bibit/rumpun.", riceSource,
+            mapOf("urea" to 300.0, "sp36" to 75.0, "kcl" to 50.0),
+            "Pupuk P dan sebagian K sebagai pupuk dasar; Urea dibagi saat tanam, anakan aktif dan primordia/mengikuti BWD.",
+            "3 tahap: dasar, anakan aktif, dan primordia; KCl 50 kg/ha untuk skenario jerami tidak dikembalikan. Bila jerami dikembalikan, rekomendasi K dapat berbeda.", 3,
+            "Baseline sawah irigasi. Tabel sumber membedakan status hara; KCl 50 kg/ha dipilih untuk status K sedang dan skenario jerami tidak dikembalikan.")
+
+        val cerealSource = "BSIP/Kementerian Pertanian (2021), Dosis Pupuk N, P, K untuk Padi, Jagung dan Kedelai pada Lahan Sawah; jagung target lahan sawah, status P dan K sedang."
+        add("maize", "Jagung", 71400.0, "70 × 20 cm", "Populasi ideal kerja sekitar 71.400 tanaman/ha; 1 tanaman per lubang.", cerealSource,
+            mapOf("urea" to 350.0, "sp36" to 125.0, "kcl" to 75.0),
+            methodRow, "Pupuk dasar saat tanam; Urea susulan sekitar 3–4 dan 6–7 minggu setelah tanam sesuai kondisi tanaman.", 3,
+            "Dosis merupakan baseline lahan sawah, P sedang dan K sedang; lahan kering dan target hasil berbeda perlu rekomendasi wilayah.")
+        add("sorghum", "Sorgum", 71400.0, "70 × 20 cm", "Populasi kerja 71.400 tanaman/ha; atur jarak menurut varietas dan tujuan biji/bioetanol/pakan.",
+            "Petunjuk teknis budidaya sorgum Balitbangtan/BPTP: Urea total 300, SP-36 100 dan KCl 75 kg/ha, Urea dibagi dua aplikasi.",
+            mapOf("urea" to 300.0, "sp36" to 100.0, "kcl" to 75.0), methodRow,
+            "SP-36 dan KCl saat tanam; Urea 1/2 saat tanam dan 1/2 sekitar 30 HST.", 2,
+            "Acuan teknis umum; sesuaikan dengan kesuburan, curah hujan, dan varietas sorgum setempat.")
+
+        val legumeSource = "BSIP/Kementerian Pertanian (2021), rekomendasi kedelai lahan sawah untuk P dan K sedang; Urea 50 kg/ha sebagai starter."
+        add("soybean", "Kedelai", 333333.0, "30 × 10 cm", "Populasi kerja ±333.000 tanaman/ha; penyesuaian varietas dan daya tumbuh diperlukan.", legumeSource,
+            mapOf("urea" to 50.0, "sp36" to 75.0, "kcl" to 75.0),
+            "Pupuk P dan K diberikan saat tanam; Urea starter sesuai rekomendasi. Inokulasi Rhizobium dianjurkan bila lahan belum pernah ditanami kedelai.",
+            "Pupuk dasar saat tanam; evaluasi bintil akar dan pertumbuhan sebelum menambah N.", 1,
+            "Jangan menambah N otomatis setelah fiksasi N berjalan baik; dosis P/K berasal dari skenario status sedang.")
+        add("peanut", "Kacang Tanah", 200000.0, "40 × 12,5 cm", "Populasi kerja ±200.000 tanaman/ha; periksa jumlah benih per lubang.",
+            "Balitkabi/BPTP, teknologi budidaya kacang tanah lahan kering masam: Urea sekitar 50, SP-36 100, KCl 50–100 kg/ha; KCl diambil titik tengah 75 kg/ha.",
+            mapOf("urea" to 50.0, "sp36" to 100.0, "kcl" to 75.0), methodRow,
+            "Pupuk dasar sekitar 7–10 HST atau sesuai rekomendasi setempat; hindari pupuk menempel pada benih.", 1,
+            "KCl 75 kg/ha adalah titik tengah rentang 50–100 kg/ha. Inokulasi Rhizobium dan bahan organik dapat memengaruhi kebutuhan N.")
+
+        val tuberMethod = "Pupuk dasar dicampur pada guludan sebelum tanam; susulan ditugal/larik di sisi tanaman dan ditutup tanah. Hindari kontak langsung pupuk dengan stek/umbi."
+        add("cassava", "Ubi Kayu", 10000.0, "1 × 1 m", "Populasi kerja 10.000 stek/ha; sesuaikan varietas, kemiringan dan sistem tumpangsari.",
+            "Pedoman Budidaya Ubi Kayu di Indonesia, Balitkabi/Balitbangtan (2016); dosis kerja umum Urea 200, SP-36 100, KCl 100 kg/ha.",
+            mapOf("urea" to 200.0, "sp36" to 100.0, "kcl" to 100.0), tuberMethod,
+            "P dan K sebagai pupuk dasar; Urea dibagi saat tanam dan sekitar 2–3 bulan setelah tanam.", 2,
+            "Dosis dipakai sebagai baseline teknis; kebutuhan K ubi kayu tinggi dan sangat dipengaruhi hasil panen serta pengangkutan biomassa.")
+        add("sweetpotato", "Ubi Jalar", 50000.0, "100 × 20 cm", "Populasi kerja 50.000 tanaman/ha; sesuaikan panjang stek dan tipe varietas.",
+            "BPTP/Balitkabi (2019), teknologi budidaya ubi jalar: pupuk Urea 100, SP-36 100, KCl 100 kg/ha plus bahan organik.",
+            mapOf("urea" to 100.0, "sp36" to 100.0, "kcl" to 100.0), tuberMethod,
+            "Pupuk dasar saat tanam; susulan sekitar 3–4 minggu setelah tanam.", 2,
+            "Bahan organik matang dianjurkan; kuantitasnya disesuaikan kondisi lahan dan ketersediaan setempat.")
+
+        val hortiMethod = "Pupuk P dan sebagian pupuk dasar diberikan sebelum/ketika tanam; pupuk N dan K dibagi sebagai susulan sesuai fase vegetatif dan pembentukan hasil. Letakkan pada larikan/samping barisan dan tutup tanah."
+        add("potato", "Kentang", 40000.0, "75 × 33 cm", "Populasi kerja ±40.000 tanaman/ha; sesuaikan ukuran benih dan lebar guludan.",
+            "Kementerian Pertanian (2021), Rekomendasi Pupuk N, P, K Hortikultura; tabel kentang tanah non-Andisol, P sedang dan K sedang.",
+            mapOf("za" to 200.0, "urea" to 225.0, "sp36" to 525.0, "kcl" to 280.0), tuberMethod,
+            "Pupuk dasar sebelum tanam; N dan K susulan bertahap setelah tanaman tumbuh.", 2,
+            "Dosis tabel nasional contoh, bukan rekomendasi kabupaten yang dipersonalisasi; cek rekomendasi lokal dan kebutuhan varietas.")
+        add("chili_red", "Cabai Merah", 20000.0, "70 × 70 cm", "Populasi kerja ±20.000 tanaman/ha; sesuaikan mulsa, jarak barisan dan tipe cabai.",
+            "Kementerian Pertanian (2021), Rekomendasi Pupuk N, P, K Hortikultura; cabai merah, tanah non-Andisol, P sedang–K sedang.",
+            mapOf("za" to 150.0, "urea" to 150.0, "sp36" to 165.0, "kcl" to 185.0), hortiMethod,
+            "P dasar sebelum tanam; N dan K dibagi beberapa kali sejak awal pertumbuhan hingga pembungaan/pembuahan.", 3,
+            "Nilai diambil dari tabel status P/K sedang pada tanah non-Andisol; tabel Andisol dan status hara lain berbeda.")
+        add("shallot", "Bawang Merah", 250000.0, "20 × 20 cm", "Populasi kerja ±250.000 rumpun/ha; jarak tanam dan ukuran umbi bibit memengaruhi populasi.",
+            "Kementerian Pertanian (2021), Rekomendasi Pupuk N, P, K Hortikultura; bawang merah dataran rendah, tanah non-Andisol, P sedang–K sedang.",
+            mapOf("za" to 185.0, "urea" to 165.0, "sp36" to 225.0, "kcl" to 150.0), hortiMethod,
+            "P dasar sebelum tanam; N dan K susulan pada awal pertumbuhan dan menjelang pembentukan umbi.", 2,
+            "Tabel sumber membedakan dataran tinggi/rendah dan tanah Andisol/non-Andisol; yang dipilih skenario dataran rendah non-Andisol.")
+        add("garlic", "Bawang Putih", 250000.0, "20 × 20 cm", "Populasi kerja ±250.000 tanaman/ha; sesuaikan ukuran siung dan jarak tanam.",
+            "Kementerian Pertanian (2021), Rekomendasi Pupuk N, P, K Hortikultura; bawang putih, tanah non-Andisol, P sedang–K sedang.",
+            mapOf("za" to 300.0, "urea" to 185.0, "sp36" to 280.0, "kcl" to 150.0), hortiMethod,
+            "P dasar sebelum tanam; N dan K dibagi pada awal pertumbuhan dan fase pembentukan umbi.", 2,
+            "Dosis baseline tabel non-Andisol status P/K sedang; sesuaikan varietas, elevasi, dan umur panen.")
+        add("cabbage", "Kubis", 25000.0, "50 × 80 cm", "Populasi kerja 25.000 tanaman/ha; sesuaikan kultivar dan ukuran krop.",
+            "Kementerian Pertanian (2021), Rekomendasi Pupuk N, P, K Hortikultura; kubis, tanah non-Andisol, P sedang–K sedang.",
+            mapOf("za" to 100.0, "urea" to 150.0, "sp36" to 100.0, "kcl" to 100.0), hortiMethod,
+            "P dasar sebelum pindah tanam; N dan K susulan setelah tanaman pulih dan menjelang pembentukan krop.", 2,
+            "Tabel sumber membedakan Andisol/non-Andisol dan status P/K; nilai ini untuk non-Andisol status sedang.")
+        add("tomato", "Tomat", 20000.0, "50 × 100 cm", "Populasi kerja ±20.000 tanaman/ha; penentuan jarak bergantung tipe determinate/indeterminate.",
+            "BPTP Sulawesi Tengah (2008), Teknik Budidaya Sayuran Dataran Rendah; titik tengah rentang Urea 80–100, SP-36 200–250, KCl 85–170 kg/ha.",
+            mapOf("urea" to 90.0, "sp36" to 225.0, "kcl" to 127.5), hortiMethod,
+            "P dasar sebelum tanam; Urea dan KCl dibagi dua kali, sekitar awal pertumbuhan dan menjelang pembungaan/berbuah.", 2,
+            "Nilai adalah titik tengah rentang dari panduan teknis lama; gunakan rekomendasi kabupaten/varietas terbaru bila tersedia.")
+    }
+
+    private fun fmtSeed(v: Double): String = String.format(java.util.Locale.US, "%.0f", v)
+
+    /** Additional vegetable and fruit planting references. Spacing values are representative defaults, not immutable prescriptions. */
+    private fun seedAdditionalHorticulture(db: SQLiteDatabase) {
+        val vegSource = "Kementerian Pertanian, Pedoman Statistik Pertanian Hortikultura (SPH) 2021, Lampiran 2; jarak/populasi sayuran. Rentang sumber diwakili nilai kerja dan harus disesuaikan varietas, bedengan, mulsa, dan sistem tanam."
+        val fruitSource = "Kementerian Pertanian, Angka Tetap Hortikultura 2021 dan Pedoman Statistik Pertanian Hortikultura 2021, konversi jarak tanam dan populasi buah tahunan. Populasi dapat berubah karena tajuk, batang bawah, pemangkasan, terasering, dan sistem kebun."
+        val vegMethod = "Jarak baris × jarak dalam baris merupakan nilai awal. Sesuaikan lebar bedengan, parit, jalan kerja, mulsa, varietas, dan sistem ajir; hitung ulang berdasarkan luas efektif."
+        val fruitMethod = "Jarak tanam kebun dihitung dari jarak antarbaris × jarak dalam baris. Sisihkan area jalan, drainase, bangunan, dan batas kebun; tanaman berumpun dihitung sebagai rumpun, bukan batang produktif."
+        fun v(code:String, label:String, pop:Double, spacing:String, note:String) = profile(db, code, label, pop, spacing, note, vegSource, vegMethod, "Pupuk dasar saat persiapan lahan; pemeliharaan mengikuti fase dan rekomendasi spesifik komoditas.", 2, "Database jarak/populasi untuk perencanaan tanam. SOP dosis pupuk spesifik komoditas belum ditambahkan; jangan gunakan dosis komoditas lain sebagai pengganti.")
+        v("chili_rawit", "Cabai Rawit", 20000.0, "60 × 70 cm", "Pedoman mencatat kisaran 50–60 × 50–70 cm dan sekitar 17–22 ribu tanaman/ha; nilai kerja 60 × 70 cm, 20.000 tanaman/ha.")
+        v("eggplant", "Terung", 22000.0, "60 × 75 cm", "Pedoman mencatat 60 × 70–80 cm; populasi sekitar 21–24 ribu tanaman/ha.")
+        v("cucumber", "Mentimun", 40000.0, "40 × 60 cm", "Acuan SPH 40 × 60 cm; sistem rambat dan lebar bedengan dapat mengubah jarak.")
+        v("longbean", "Kacang Panjang", 56000.0, "30 × 60 cm", "Acuan SPH 30 × 60 cm; gunakan ajir/lanjaran dan perhitungkan ruang kerja.")
+        v("spinach", "Bayam", 250000.0, "20 × 20 cm", "Acuan barisan 20 cm; populasi aktual bergantung penjarangan dan metode sebar/tanam.")
+        v("water_spinach", "Kangkung", 250000.0, "20 × 20 cm", "Acuan SPH 20 × 20 cm; metode tanam benih langsung dapat memakai populasi berbeda.")
+        v("lettuce", "Selada", 200000.0, "20 × 25 cm", "Acuan teknis 20 × 25 cm; sesuaikan tipe selada dan sistem hidroponik/bedengan.")
+        v("mustard_green", "Sawi/Pakcoy", 33000.0, "50 × 60 cm", "Acuan statistik kelompok sawi/petsai 50 × 60 cm; untuk pakcoy intensif dapat lebih rapat dan perlu disetel.")
+        v("cauliflower", "Kembang Kol", 37000.0, "45 × 60 cm", "Acuan SPH 45 × 60 cm.")
+        v("broccoli", "Brokoli", 55000.0, "30 × 60 cm", "Rentang acuan 25–35 × 60 cm; nilai kerja 30 × 60 cm.")
+        v("carrot", "Wortel", 200000.0, "20 × 25 cm", "Acuan 20 × 30 cm; populasi 167–250 ribu/ha. Populasi efektif sangat dipengaruhi penjarangan.")
+        v("celery", "Seledri", 133000.0, "25 × 30 cm", "Acuan 25 × 30 cm.")
+        v("scallion", "Bawang Daun", 200000.0, "20 × 25 cm", "Acuan 20 × 25 cm.")
+        v("bitter_gourd", "Pare", 10000.0, "100 × 100 cm", "Nilai kerja kebun rambat; jarak perlu mengikuti varietas, ajir, dan sistem para-para.")
+        v("pumpkin", "Labu Kuning", 5000.0, "200 × 100 cm", "Nilai kerja awal untuk tanaman menjalar; tajuk dan arah sulur memerlukan ruang luas.")
+        v("paprika", "Paprika", 20000.0, "50 × 65 cm", "SPH mencatat kisaran 45–55 × 60–70 cm; nilai kerja 50 × 65 cm. Sistem greenhouse dan ajir mengubah kepadatan.")
+        v("greenbean", "Buncis", 60000.0, "40 × 35 cm", "SPH 2021 mencatat 40 × 35 cm dan sekitar 60 ribu tanaman/ha; sistem rambat/tegak perlu disesuaikan.")
+        v("radish", "Lobak", 66000.0, "30 × 50 cm", "Acuan statistik 30 × 50 cm; penjarangan dan ukuran umbi memengaruhi populasi akhir.")
+        v("chayote", "Labu Siam", 5000.0, "100 × 200 cm", "Acuan SPH 100 × 200 cm; tanaman merambat memerlukan para-para dan ruang tajuk.")
+
+        val seasonalFruitSource = "Kementerian Pertanian, Pedoman Statistik Pertanian Hortikultura (SPH) 2021, Lampiran 2(b), konversi tanaman buah semusim. Nilai populasi dipilih pada kisaran sumber dan disesuaikan dengan pola bedengan/ruang sulur."
+        fun sf(code:String, label:String, pop:Double, spacing:String, note:String) = profile(db, code, label, pop, spacing, note, seasonalFruitSource, "Atur bedengan, parit, mulsa, dan arah sulur sesuai varietas. Jarak antarbaris dan dalam baris dapat disetel sesuai sistem tanam.", "Pemupukan dasar saat persiapan bedengan; susulan mengikuti fase vegetatif, pembungaan, dan pembesaran buah.", 2, "Buah semusim. Profil ini untuk perencanaan jarak/populasi; SOP dosis pupuk spesifik varietas belum ditambahkan.")
+        sf("melon", "Melon", 17000.0, "60 × 70 cm", "SPH 2021: 60 × 70 cm, populasi 16–18 ribu tanaman/ha, panen mulai 55–70 HST.")
+        sf("watermelon", "Semangka", 4000.0, "85 × 300 cm", "SPH 2021: 85 × 300 cm, populasi 3–5 ribu tanaman/ha, panen mulai 60–75 HST; sistem bedengan dapat mengubah populasi.")
+        sf("cantaloupe", "Blewah", 17000.0, "60 × 70 cm", "SPH 2021: 60 × 70 cm, populasi 16–18 ribu tanaman/ha, panen mulai 55–70 HST.")
+        fun f(code:String, label:String, pop:Double, spacing:String, note:String) = profile(db, code, label, pop, spacing, note, fruitSource, fruitMethod, "Pemeliharaan dan pemupukan mengikuti umur, fase vegetatif/generatif, hasil analisis tanah/daun, dan SOP daerah.", 2, "Database jarak/populasi untuk perencanaan kebun. Dosis pupuk spesifik varietas/umur belum disediakan pada profil ini.")
+        f("avocado", "Alpukat", 100.0, "10 × 10 m", "Acuan kebun 10 × 10 m; sistem tajuk rapat memerlukan pemangkasan dan pengaturan populasi.")
+        f("durian", "Durian", 100.0, "10 × 10 m", "Acuan statistik 10 × 10 m; kultivar dan vigor batang bawah dapat mengubah jarak.")
+        f("mango", "Mangga", 100.0, "10 × 10 m", "Acuan 10 × 10 m; kebun intensif dapat memakai jarak lebih rapat dengan pemangkasan.")
+        f("orange_siam", "Jeruk Siam/Keprok", 400.0, "5 × 5 m", "Acuan 5 × 5 m untuk jeruk siam/keprok.")
+        f("guava", "Jambu Biji", 300.0, "6 × 6 m", "Acuan 6 × 6 m.")
+        f("papaya", "Pepaya", 1000.0, "3 × 3,5 m", "Acuan 3 × 3,5 m; populasi dinyatakan tanaman/ha, bukan pohon tahunan berjarak lebar.")
+        f("banana", "Pisang", 1000.0, "3 × 3,5 m", "Acuan 3 × 3,5 m; hitung rumpun, jumlah batang/anakan produktif diatur per rumpun.")
+        f("pineapple", "Nanas", 25000.0, "0,5 × 0,8 m", "Acuan statistik 0,5 × 0,8 m; sistem baris ganda dapat berbeda. Satuan tanaman/ha.")
+        f("rambutan", "Rambutan", 100.0, "10 × 10 m", "Acuan 10 × 10 m.")
+        f("mangosteen", "Manggis", 100.0, "10 × 10 m", "Acuan 10 × 10 m; pertimbangkan penaung saat fase muda.")
+        f("jackfruit", "Nangka/Cempedak", 100.0, "10 × 10 m", "Acuan 10 × 10 m.")
+        f("snakefruit", "Salak", 2000.0, "2 × 2,5 m", "Acuan 2 × 2,5 m; populasi dihitung rumpun, bukan jumlah batang.")
+        f("grape", "Anggur", 1000.0, "2 × 5 m", "Acuan statistik 2 × 5 m; sistem para-para dan orientasi barisan memengaruhi luas efektif.")
+        f("apple", "Apel", 815.0, "3,5 × 3,5 m", "Acuan 3,5 × 3,5 m; varietas dan batang bawah menentukan vigor tajuk.")
+        f("longan", "Lengkeng", 200.0, "7 × 7 m", "Acuan statistik 7 × 7 m.")
+        f("lemon", "Jeruk Lemon", 800.0, "3 × 4 m", "Acuan statistik 3 × 4 m.")
+        f("starfruit", "Belimbing", 300.0, "6 × 6 m", "Acuan 6 × 6 m.")
+        f("soursop", "Sirsak", 300.0, "6 × 6 m", "Acuan 6 × 6 m.")
+        f("duku", "Duku/Langsat", 100.0, "10 × 10 m", "Acuan 10 × 10 m.")
+        f("dragonfruit", "Buah Naga", 1000.0, "3 × 3,5 m", "Acuan statistik 3 × 3,5 m; hitung tiang/rumpun dan jumlah sulur terpisah.")
+        f("passionfruit", "Markisa", 1000.0, "2 × 5 m", "Acuan statistik 2 × 5 m; kebutuhan para-para dan arah barisan harus diperhitungkan.")
+        f("water_apple", "Jambu Air", 100.0, "10 × 10 m", "Acuan statistik 10 × 10 m; varietas dan pemangkasan tajuk memengaruhi jarak.")
+        f("sapodilla", "Sawo", 100.0, "10 × 10 m", "Acuan statistik 10 × 10 m.")
+        f("breadfruit", "Sukun", 100.0, "10 × 10 m", "Acuan statistik 10 × 10 m.")
+        f("melinjo", "Melinjo", 200.0, "7 × 7 m", "Acuan SPH 2021 sekitar 156–278 pohon/ha pada jarak 6–8 m; nilai kerja 7 × 7 m.")
+        f("petai", "Petai", 100.0, "10 × 10 m", "Acuan statistik 10 × 10 m.")
+        f("jengkol", "Jengkol", 100.0, "10 × 10 m", "Acuan statistik 10 × 10 m.")
+        f("orange_pomelo", "Jeruk Pamelo", 156.0, "8 × 8 m", "Acuan statistik 8 × 8 m.")
+        f("orange_keprok", "Jeruk Keprok", 300.0, "6 × 6 m", "Acuan SPH 2021 6 × 6 m; jeruk siam memakai profil 5 × 5 m.")
+        f("sweet_orange", "Jeruk Manis", 300.0, "6 × 6 m", "Acuan statistik jeruk manis 6 × 6 m; verifikasi batang bawah dan vigor varietas.")
+
     private fun seedClassifications(db: SQLiteDatabase) {
         fun rule(parameter: String, method: String, cuts: List<Double>, labels: List<String>, unit: String, note: String) {
             db.insertOrThrow("classification_rules", null, values("parameter" to parameter, "method" to method, "cuts_json" to JSONArray(cuts).toString(), "labels_json" to JSONArray(labels).toString(), "unit" to unit, "note" to note))
@@ -189,6 +364,7 @@ object CropReferenceSeed {
             listOf("n_sensor_critical", 126.0, "mg/kg N-tersedia", "Ambang kerja koreksi dosis sensor."),
             listOf("p_sensor_critical", 6.6, "mg/kg P", "Ambang kerja koreksi dosis sensor."),
             listOf("k_sensor_critical", 78.2, "mg/kg K", "Ambang kerja koreksi dosis sensor."),
+            listOf("ec_sensor_critical", 2000.0, "µS/cm", "Ambang minimum EC 2.000 µS/cm untuk memperkuat koreksi N/P/K yang sudah melewati ambang rendah."),
             listOf("sensor_max_reduction", .30, "fraction", "Pengurangan maksimum dosis pupuk berdasarkan sensor adalah 30%."),
             listOf("npk_urea_n_fraction", .46, "fraction", "Urea 46% N."),
             listOf("npk_sp36_p2o5_fraction", .36, "fraction", "SP-36 36% P2O5."),
