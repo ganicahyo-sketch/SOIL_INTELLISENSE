@@ -1,0 +1,10 @@
+AUTHOR CREDIT VALIDATION — SOIL-INTELLISENSE ESTATE v1.6.0
+PASS: About screen displays "Pembuat: Gani Cahyo_UNS@2026".
+PASS: Generated PDF identity block displays "Dibuat oleh: Gani Cahyo_UNS@2026".
+PASS: AUTHOR_CREDIT.md and README document the author identity.
+PASS: GitHub Actions workflow runs tools/test_author_credit.py.
+Full-source preflight: 106 checks and 6 XML files passed.
+Agronomy: 18 numerical/source assertions passed.
+Report archive: 11 checks passed.
+Modbus protocol and sensor calibration test suites passed.
+No Android APK build or on-device validation is claimed in this environment.
