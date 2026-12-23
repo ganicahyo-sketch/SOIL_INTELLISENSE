@@ -341,6 +341,8 @@ object CropReferenceSeed {
         f("orange_keprok", "Jeruk Keprok", 300.0, "6 × 6 m", "Acuan SPH 2021 6 × 6 m; jeruk siam memakai profil 5 × 5 m.")
         f("sweet_orange", "Jeruk Manis", 300.0, "6 × 6 m", "Acuan statistik jeruk manis 6 × 6 m; verifikasi batang bawah dan vigor varietas.")
 
+    }
+
     private fun seedClassifications(db: SQLiteDatabase) {
         fun rule(parameter: String, method: String, cuts: List<Double>, labels: List<String>, unit: String, note: String) {
             db.insertOrThrow("classification_rules", null, values("parameter" to parameter, "method" to method, "cuts_json" to JSONArray(cuts).toString(), "labels_json" to JSONArray(labels).toString(), "unit" to unit, "note" to note))
